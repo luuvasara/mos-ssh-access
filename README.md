@@ -8,8 +8,9 @@ MOS itself switches the SSH server on and off. This plugin does not copy that sw
 
 ## What it does
 
-- Lists the keys that can log in: type, comment, short fingerprint, when and by whom they were added.
-- Adds a pasted public key after checking it with `ssh-keygen`. Refused: private keys pasted by mistake (the page drops them$
+- Lists the keys that can log in: type, comment, short fingerprint, when and by whom they were added. The name is the
+  one the page sends; the server does not check it.
+- Adds a pasted public key after checking it with `ssh-keygen`. Refused: private keys pasted by mistake (the page drops them
   before anything is sent), DSA, RSA under 2048 bits, duplicates, and keys with restrictions such as `command=` unless you keep them
   on purpose.
 - Removes a key. Lines you put into the file by hand stay as they are.
@@ -44,4 +45,8 @@ switch.
 ## Develop
 
 `./test.sh` runs every test in containers, with a real `sshd` and `ssh`; the part with a FAT file system needs a
-privileged container. `./build.sh` makes the packages. GPL-2.0.
+privileged container. `./build.sh` makes the packages.
+
+## Licence
+
+GPL-2.0, see [LICENSE](LICENSE).

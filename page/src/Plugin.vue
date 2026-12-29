@@ -35,7 +35,9 @@
       </v-card>
 
       <v-card class="mb-4">
-        <v-card-title class="text-wrap">Keys that can log in as root</v-card-title>
+        <v-card-title class="text-wrap">Keys that can log in as root
+          <Help text='"Added by" is the user name the page sent with the change. The server does not check it, so it is a note, not proof: an administrator could send another name. Ex. "added 2026-12-29 15:10 by root". "Put there without this page" means a line written into the file by hand or by another program.' />
+        </v-card-title>
         <v-card-text class="text-break">
           <div v-if="!status.keys.length" class="mb-2">No key yet. Make one on your computer and paste its public half below.</div>
           <div v-for="(k, i) in status.keys" :key="`${i}-${k.fingerprint}`" class="key">
@@ -101,7 +103,9 @@
             computer, or <code>/boot/config/ssh/password-login-off</code> on the server's own screen) and restart the server.
           </p>
           <template v-if="status.changes.length">
-            <h3 class="text-subtitle-1 mt-4">Last changes</h3>
+            <h3 class="text-subtitle-1 mt-4">Last changes
+              <Help text="The newest changes made with this page, kept on the boot stick. The name in each line is the one the page sent; the server does not check it. Ex. &quot;2026-12-29 15:10 root added the key SHA256:...&quot;." />
+            </h3>
             <div v-for="(c, i) in status.changes" :key="i" class="text-body-2 text-break">{{ c }}</div>
           </template>
         </v-card-text>

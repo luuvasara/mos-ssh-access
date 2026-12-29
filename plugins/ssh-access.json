@@ -5,7 +5,7 @@
   "repository": "https://github.com/luuvasara/mos-ssh-access",
   "driver": false,
   "settings": true,
-  "icon": "https://raw.githubusercontent.com/luuvasara/mos-templates/main/images/ssh-access.png",
+  "icon": "https://raw.githubusercontent.com/luuvasara/mos-ssh-access/main/images/ssh-access.png",
   "homepage": "https://github.com/luuvasara/mos-ssh-access",
   "support": "https://github.com/luuvasara/mos-ssh-access/issues",
   "author": "luuvasara",
