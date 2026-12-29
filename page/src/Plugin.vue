@@ -121,7 +121,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { ssh, userName } from './api.js';
 import Field from './Field.vue';
 import Help from './Help.vue';
-import { added, base64, hasOptions, isPrivateKey, newest, privateMessage, short, typeName } from './view.js';
+import { added, base64, hasOptions, isPrivateKey, newest, polite, privateMessage, short, typeName } from './view.js';
 
 const status = ref(null);
 const text = ref('');
@@ -141,9 +141,10 @@ const restricted = computed(() => hasOptions(text.value));
 const passwordNote = computed(() => {
   const s = status.value;
   if (s.password_off && s.password_login === 'yes') return 'Chosen off, but the server allows the password now.';
-  if (s.password_off) return 'Off: only the keys below log in. Passwords cannot be guessed over SSH. The web page and web terminal of MOS still use your password.';
+  if (s.password_off && s.password_login === 'unknown') return 'Chosen off, but that cannot be said for everybody who connects. See the warning above.';
+  if (s.password_off) return 'Off: only the keys below log in. Passwords cannot be guessed over SSH. The web page and web terminal of MOS still use your password. A key file changed by hand (ex. with an editor) leaves the password on for a few seconds after the next restart.';
   if (s.cannot_turn_off) return `It cannot be switched off yet. ${s.cannot_turn_off}`;
-  return 'On, as MOS comes: anyone who reaches the server can try passwords. Log in with your key once before switching this off.';
+  return 'On, as MOS comes: anyone who reaches the server can try passwords. Before it switches off, the running SSH server is asked whether it takes one of your keys. Still, log in with your key once first: your computer has to hold the private half.';
 });
 
 const askStatus = newest(() => ssh('status'));
@@ -158,6 +159,8 @@ async function load() {
     lost.value = '';
   }
 }
+
+const poll = polite(load);
 
 async function typed() {
   addError.value = '';
@@ -208,7 +211,7 @@ onMounted(async () => {
   who = await userName();
   await load();
   if (gone) return; // the page was left while it loaded
-  timer = setInterval(() => { if (!busy.value && !document.hidden) load(); }, 10000);
+  timer = setInterval(() => { if (!busy.value && !document.hidden) poll(); }, 10000);
 });
 onUnmounted(() => {
   gone = true;

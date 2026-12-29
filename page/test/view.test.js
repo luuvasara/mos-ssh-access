@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { added, base64, hasOptions, isPrivateKey, short, typeName, newest } from '../src/view.js';
+import { added, base64, hasOptions, isPrivateKey, short, typeName, newest, polite } from '../src/view.js';
 
 test('private keys are caught in the browser', () => {
   for (const t of ['-----BEGIN OPENSSH PRIVATE KEY-----', '-----BEGIN RSA PRIVATE KEY-----', 'PuTTY-User-Key-File-3: ssh-ed25519', '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----']) assert.ok(isPrivateKey(t), t);
@@ -45,4 +45,17 @@ test('an older answer that arrives late is dropped', async () => {
 test('a public key whose comment speaks of private keys is a public key', () => {
   for (const c of ['private key laptop', 'not the PRIVATE KEY', 'private-lines']) assert.ok(!isPrivateKey(`ssh-ed25519 AAAAC3Nz ${c}`), c);
   for (const t of ['-----END OPENSSH PRIVATE KEY-----', '-----BEGIN ENCRYPTED PRIVATE KEY-----', 'PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 14', 'Private-Lines: 1']) assert.ok(isPrivateKey(t), t);
+});
+
+test('nothing new is asked while an answer is still out', async () => {
+  let asked = 0;
+  let answer;
+  const poll = polite(() => { asked += 1; return new Promise((done) => { answer = done; }); });
+  const first = poll();
+  await poll();
+  assert.equal(asked, 1);
+  answer();
+  await first;
+  poll();
+  assert.equal(asked, 2);
 });

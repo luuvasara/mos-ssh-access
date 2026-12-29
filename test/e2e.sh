@@ -145,6 +145,104 @@ check "uninstall: the password logs in" password
 check "uninstall: the key stays and logs in" bykey
 check "uninstall: nothing of the switch is left" sh -c '! ls /boot/config/ssh/password-login-off /boot/optional/scripts/boot.sh /etc/ssh/sshd_config.d/00-mos-ssh-access.conf 2>/dev/null'
 
+# The server decides which key can log in: each thing that makes it refuse one.
+keys=/boot/config/ssh/root/authorized_keys
+cp $keys /root/keys.saved
+conf() { printf '%b\n' "$1" >/etc/ssh/sshd_config.d/50-test.conf; /etc/init.d/ssh reload >/dev/null; sleep 1; }
+noconf() { rm -f /etc/ssh/sshd_config.d/50-test.conf; /etc/init.d/ssh reload >/dev/null; sleep 1; }
+reset() { noconf; $P password on tester >/dev/null; rm -f $keys ${keys}2; }
+refused() { says "$1" $P password off tester && password; }
+switched() { $P password off tester >/dev/null && denied; }
+keeps() { says "last key" $P remove "$1" tester; }
+
+ssh-keygen -q -t rsa -b 2048 -N '' -C small -f /root/rsa
+rsa=$(cat /root/rsa.pub)
+
+reset; add "$rsa"
+conf 'RequiredRSASize 3072'
+check "RSA smaller than RequiredRSASize is not counted" refused "no key that can log in"
+noconf
+check "control: without that line the same key counts" switched
+reset; add "$pub"; add "$rsa"; $P password off tester >/dev/null
+conf 'RequiredRSASize 3072'
+check "nor does it let the last accepted key be removed" keeps "$fp"
+check "which still logs in" bykey
+
+reset; add "$rsa"
+conf 'PubkeyAcceptedAlgorithms ssh-ed25519'
+check "a key of an algorithm the server does not take is not counted" refused "no key that can log in"
+
+reset; add "$pub"
+cp /root/client.pub /root/revoked; chmod 644 /root/revoked
+conf 'RevokedKeys /root/revoked'
+check "a revoked key is not counted" refused "no key that can log in"
+cp /root/rsa.pub /root/revoked
+check "control: with another key on the list it counts" switched
+
+reset; add "$pub"
+conf 'AuthenticationMethods publickey'
+check "AuthenticationMethods publickey asks for nothing more" switched
+
+reset; add "$pub"
+conf 'Match Address 192.0.2.0/24\n  PasswordAuthentication yes'
+check "a Match block that sets password login: refused, with file and line" refused "50-test.conf line 2"
+noconf; $P password off tester >/dev/null
+conf 'Match Address 192.0.2.0/24\n  PasswordAuthentication yes'
+check "and when it appears later, off is no longer claimed" test "$(field .password_login)" = unknown
+
+reset; add "$pub"
+conf 'AllowUsers root@127.*'
+check "users let in by address: refused" refused "address"
+
+reset; add "$pub"
+$P password off tester >/dev/null
+conf 'AuthorizedKeysFile %h/.ssh/authorized_keys'
+check "another spelling of AuthorizedKeysFile: the last key stays" keeps "$fp"
+check "which still logs in" bykey
+
+reset; cp /root/client.pub ${keys}2
+$P password off tester >/dev/null
+check "a key in authorized_keys2 only counts" denied
+restart
+check "and after a restart the early hook keeps the password off" denied
+$P start >/dev/null
+
+reset; { printf '#'; head -c 1048574 /dev/zero | tr '\0' x; echo; } >$keys
+before=$(sha256sum <$keys)
+check "a key that would push the file past 1 MiB is refused" says "1 MiB" add "$pub"
+check "and the file is as it was" test "$(sha256sum <$keys)" = "$before"
+
+reset; add "$pub"
+/etc/init.d/ssh stop >/dev/null
+sleep 1
+check "SSH off: no key counts, and it says why" says "not running" $P password off tester
+/etc/init.d/ssh start >/dev/null
+check "and the password was left on" password
+
+# many keys the server refuses, then one it takes; many looks at the page
+reset; : >/root/revoked
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+	ssh-keygen -q -t ed25519 -N '' -C "old $i" -f /root/old$i
+	cat /root/old$i.pub >>/root/revoked; cat /root/old$i.pub >>$keys
+done
+cat /root/client.pub >>$keys
+conf 'RevokedKeys /root/revoked'
+check "an accepted key after twelve refused ones is found" switched
+reset; add "$pub"
+for i in $(seq 30); do $P status >/dev/null; done
+check "after thirty looks at the page the server still answers the owner" bykey
+check "and the switch still works" switched
+
+if [ "${FAT:-}" != 1 ]; then
+	reset; add "$rsa"; cp /root/client.pub ${keys}2; chmod 666 $keys
+	check "a file the server ignores does not hide the key in the other" switched
+	reset; add "$pub"; $P password off tester >/dev/null; echo "$rsa" >${keys}2; chmod 666 ${keys}2
+	check "a key in a file the server ignores is no second way in" keeps "$fp"
+	check "and the first still logs in" bykey
+fi
+reset
+cp /root/keys.saved $keys
+
 if [ "${FAT:-}" = 1 ]; then
 	echo "mode on FAT: $(stat -c '%a %U %n' /boot /boot/config/ssh/root/authorized_keys | tr '\n' ' ')"
 	check "FAT with MOS's mount options: files are 600 root" test "$(stat -c '%a %U' /boot/config/ssh/root/authorized_keys)" = "600 root"

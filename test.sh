@@ -34,9 +34,13 @@ on "docker run --rm -i --network none $limits $image sh -euc 'mkdir -m 700 /root
 		shellcheck -S warning functions build.sh test.sh test/*.sh
 		for f in settings.json maintainer.json plugins/*.json; do jq -e . \$f >/dev/null; done
 		go test -race -p 2 -count=1 ./...
-		sh test/mutate.sh
 		CGO_ENABLED=0 go build -o /usr/bin/plugins/mos-ssh-access .
 		sh test/e2e.sh'" <"$tmp/src.tar"
+
+# Each check broken on purpose; in a run of its own, as it takes the longest.
+on "docker run --rm -i --network none $limits $image sh -euc 'mkdir -m 700 /root/w /root/t; cd /root/w; tar x
+		export TMPDIR=/root/t HOME=/root
+		sh test/mutate.sh'" <"$tmp/src.tar"
 
 # The same login tests with the keys on a FAT file system, mounted as MOS mounts its stick.
 on "docker run --rm -i --network none --privileged $limits $image sh -euc 'mkdir -m 700 /root/w; cd /root/w; tar x

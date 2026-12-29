@@ -38,3 +38,18 @@ export function newest(ask) {
     return mine === asked ? answer : null;
   };
 }
+
+// For the page's timer: nothing new is asked while an answer is still out, or an answer
+// that takes longer than the timer would always be older than the newest question.
+export function polite(load) {
+  let out = false;
+  return async () => {
+    if (out) return;
+    out = true;
+    try {
+      await load();
+    } finally {
+      out = false;
+    }
+  };
+}

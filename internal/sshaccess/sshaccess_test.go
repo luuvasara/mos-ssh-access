@@ -4,6 +4,8 @@ package sshaccess
 // in a throwaway container, with TMPDIR in a folder only root may write.
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,31 +18,93 @@ import (
 type fake struct {
 	*Manager
 	root string
+	port int
+	stop func()
 	log  []string
 }
 
 func newFake(t *testing.T) *fake {
 	t.Helper()
-	d := t.TempDir()
+	// not below /tmp: the SSH server refuses keys below a folder others may write
+	d, err := os.MkdirTemp("/root", "fake-*")
+	must(t, err)
+	t.Cleanup(func() { os.RemoveAll(d) })
 	f := &fake{root: d}
 	f.Manager = &Manager{
 		SSHDir: d + "/home/.ssh", Stick: d + "/boot/config/ssh", Boot: d + "/boot", ConfDir: d + "/etc/conf.d",
 		Data: d + "/boot/optional/plugins/ssh-access", Hook: d + "/boot/optional/scripts/boot.sh",
 		Network: d + "/boot/config/network.json", HostKeys: d + "/etc", PidFile: d + "/sshd.pid", RunDir: d,
-		SSHD: "/usr/sbin/sshd", Keygen: "/usr/bin/ssh-keygen", Config: d + "/etc/sshd_config", Reload: []string{"true"},
-		Log: func(s string) { f.log = append(f.log, s) }, Now: func() time.Time { return time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC) },
+		SSHD: "/usr/sbin/sshd", Keygen: "/usr/bin/ssh-keygen", Config: d + "/etc/sshd_config",
+		Reload: []string{"sh", "-c", "kill -HUP $(cat " + d + "/sshd.pid) 2>/dev/null || true"},
+		Log:    func(s string) { f.log = append(f.log, s) }, Now: func() time.Time { return time.Date(2026, 12, 29, 15, 0, 0, 0, time.UTC) },
 	}
 	for _, dir := range []string{"/boot/config/ssh/root", "/home", "/etc/conf.d"} {
 		must(t, os.MkdirAll(d+dir, 0o700))
 	}
 	must(t, os.Symlink(d+"/boot/config/ssh/root", f.SSHDir))
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	f.port = l.Addr().(*net.TCPAddr).Port
+	must(t, l.Close())
+	out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", d+"/etc/ssh_host_ed25519_key").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	must(t, os.MkdirAll("/run/sshd", 0o755))
 	f.config(t, "PermitRootLogin yes\n")
+	f.start(t)
 	write(t, f.Network, `{"services":{"ssh":{"enabled":true}}}`)
 	return f
 }
 
+// start runs a real SSH server on this configuration.
+func (f *fake) start(t *testing.T) {
+	t.Helper()
+	cmd := exec.Command("/usr/sbin/sshd", "-D", "-f", f.Config, "-E", f.root+"/sshd.log")
+	must(t, cmd.Start())
+	done := make(chan struct{})
+	go func() { cmd.Wait(); close(done) }()
+	f.stop = func() {
+		cmd.Process.Kill()
+		<-done
+		os.Remove(f.PidFile)
+	}
+	t.Cleanup(f.stop)
+	f.listens(t)
+}
+
+func (f *fake) listens(t *testing.T) {
+	t.Helper()
+	for range 200 {
+		c, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(f.port))
+		if err == nil && f.running() {
+			c.Close()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("no SSH server: %s", read(f.root+"/sshd.log"))
+}
+
 func (f *fake) config(t *testing.T, extra string) {
-	write(t, f.Config, "Include "+f.ConfDir+"/*.conf\nKbdInteractiveAuthentication no\nAuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2\n"+extra)
+	t.Helper()
+	write(t, f.Config, "Include "+f.ConfDir+"/*.conf\n"+f.base()+"AuthorizedKeysFile "+f.SSHDir+"/authorized_keys "+f.SSHDir+"/authorized_keys2\n"+extra)
+	f.reread(t)
+}
+
+// base is what every configuration of the test server needs.
+func (f *fake) base() string {
+	return fmt.Sprintf("Port %d\nListenAddress 127.0.0.1\nHostKey %s/etc/ssh_host_ed25519_key\nPidFile %s\nKbdInteractiveAuthentication no\n", f.port, f.root, f.PidFile)
+}
+
+// reread has a running server take the configuration up, if it is one it accepts.
+func (f *fake) reread(t *testing.T) {
+	t.Helper()
+	if f.stop == nil || exec.Command("/usr/sbin/sshd", "-t", "-f", f.Config).Run() != nil {
+		return
+	}
+	must(t, f.reload())
+	f.listens(t)
 }
 
 func (f *fake) authorized() string { return f.Stick + "/root/authorized_keys" }
@@ -231,7 +295,7 @@ func TestRejectedConfigurationComesBack(t *testing.T) {
 		t.Fatal("left behind")
 	}
 	// another line that wins over ours
-	write(t, f.Config, "PasswordAuthentication yes\nInclude "+f.ConfDir+"/*.conf\nPermitRootLogin yes\nAuthorizedKeysFile .ssh/authorized_keys\n")
+	write(t, f.Config, "PasswordAuthentication yes\nInclude "+f.ConfDir+"/*.conf\n"+f.base()+"PermitRootLogin yes\nAuthorizedKeysFile "+f.SSHDir+"/authorized_keys\n")
 	wantError(t, f.PasswordOff("admin"), "still allows the password")
 	if _, err := os.Stat(f.conf()); err == nil || f.wantedOff() {
 		t.Fatal("left behind")

@@ -98,7 +98,8 @@ func TestLastKeyInAFileSSHDoesNotRead(t *testing.T) {
 	k, err := f.Add(line, "admin", false)
 	must(t, err)
 	write(t, f.authorized()+"2", other+"\n")
-	write(t, f.Config, "Include "+f.ConfDir+"/*.conf\nKbdInteractiveAuthentication no\nPermitRootLogin yes\nAuthorizedKeysFile .ssh/authorized_keys\n")
+	write(t, f.Config, "Include "+f.ConfDir+"/*.conf\n"+f.base()+"PermitRootLogin yes\nAuthorizedKeysFile "+f.SSHDir+"/authorized_keys\n")
+	f.reread(t)
 	must(t, f.PasswordOff("admin"))
 	wantError(t, f.Remove(k.Fingerprint, "admin"), "last key")
 }
@@ -117,49 +118,69 @@ func TestNoWorkingKeyIsSaid(t *testing.T) {
 	}
 }
 
-// The early hook runs before the plugin: it may close the password only for a key
-// that the plugin would count.
-func TestHookWantsAKeyThatLogsIn(t *testing.T) {
-	good, _ := newKey(t, "a b c")
-	rsa, _ := newKey(t, "r", "-t", "rsa", "-b", "2048")
-	short, _ := newKey(t, "s", "-t", "rsa", "-b", "1024")
-	ecdsa, _ := newKey(t, "e", "-t", "ecdsa")
-	typeAndBlob := strings.Join(strings.Fields(good)[:2], " ")
-	for name, c := range map[string]struct {
-		keys   string
-		closed bool
-	}{
-		"ed25519":           {good + "\n", true},
-		"rsa":               {rsa + "\n", true},
-		"ecdsa":             {ecdsa + "\n", true},
-		"no newline at end": {"# note\n\n" + good, true},
-		"no comment":        {typeAndBlob + "\n", true},
-		"CRLF, no comment":  {typeAndBlob + "\r\n", true},
-		"short then good":   {short + "\n" + good + "\n", true},
-		"nothing":           {"", false},
-		"short rsa":         {short + "\n", false},
-		"restricted":        {"restrict " + good + "\n", false},
-		"restricted, space": {`command="echo ssh-ed25519 x" ` + good + "\n", false},
-		"commented out":     {"# " + good + "\n", false},
-		"hollow":            {hollow + "\n", false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			d := t.TempDir()
-			must(t, os.MkdirAll(d+"/ssh/root", 0o700))
-			write(t, d+"/ssh/password-login-off", "")
-			write(t, d+"/ssh/root/authorized_keys", c.keys)
-			script := strings.ReplaceAll(strings.ReplaceAll(hookText, "/boot/config/ssh", d+"/ssh"), "/etc/ssh/sshd_config.d", d+"/conf.d")
-			write(t, d+"/boot.sh", script)
-			out, err := exec.Command("/bin/sh", d+"/boot.sh").CombinedOutput()
-			if err != nil || len(out) != 0 {
-				t.Fatalf("%v: %s", err, out)
-			}
-			_, err = os.Stat(d + "/conf.d/" + confName)
-			if closed := err == nil; closed != c.closed {
-				t.Fatalf("password closed: %v, want %v", closed, c.closed)
-			}
-		})
+// hookCloses runs the early hook on the fake's stick and reports whether it
+// turned login with the password off.
+func hookCloses(t *testing.T, f *fake) bool {
+	t.Helper()
+	d := t.TempDir()
+	script := strings.ReplaceAll(strings.ReplaceAll(hookText, "/boot/config/ssh", f.Stick), "/etc/ssh/sshd_config.d", d+"/conf.d")
+	write(t, d+"/boot.sh", script)
+	out, err := exec.Command("/bin/sh", d+"/boot.sh").CombinedOutput()
+	if err != nil || len(out) != 0 {
+		t.Fatalf("%v: %s", err, out)
 	}
+	written := read(d + "/conf.d/" + confName)
+	if written == "" {
+		return false
+	}
+	// comments aside, what the hook writes is what the plugin writes
+	for _, line := range strings.Split(confText, "\n") {
+		if line != "" && !strings.HasPrefix(line, "#") && !strings.Contains(written, line+"\n") {
+			t.Fatalf("the hook wrote %q, without %q", written, line)
+		}
+	}
+	return true
+}
+
+// The early hook runs before the plugin, when no server can be asked: it closes
+// the password only while the key files are those the server last accepted a key from.
+func TestHookFollowsTheServer(t *testing.T) {
+	a, _ := newKey(t, "a b c")
+	b, _ := newKey(t, "b")
+	f := newFake(t)
+	ka, err := f.Add(a, "admin", false)
+	must(t, err)
+	want := func(closed bool, when string) {
+		t.Helper()
+		if got := hookCloses(t, f); got != closed {
+			t.Fatalf("%s: password closed: %v, want %v", when, got, closed)
+		}
+	}
+	want(false, "before anything")
+	must(t, f.PasswordOff("admin"))
+	want(true, "switched off")
+	_, err = f.Add(b, "admin", false)
+	must(t, err)
+	want(true, "a key added here")
+	must(t, f.Remove(ka.Fingerprint, "admin"))
+	want(true, "a key removed here")
+	kept := read(f.authorized())
+	write(t, f.authorized(), "restrict "+kept)
+	want(false, "the file changed by hand")
+	wantError(t, f.Start(), "left ON")
+	want(false, "no key counts any more")
+	write(t, f.authorized(), kept)
+	must(t, f.Start())
+	want(true, "and counts again")
+	must(t, os.Remove(f.authorized()))
+	want(false, "the file deleted")
+
+	// the only key in the second file
+	write(t, f.authorized()+"2", a+"\n")
+	must(t, f.Start())
+	want(true, "authorized_keys2 alone")
+	must(t, f.PasswordOn("admin"))
+	want(false, "switched on")
 }
 
 func TestHalfARemovalIsSaidAndNoted(t *testing.T) {

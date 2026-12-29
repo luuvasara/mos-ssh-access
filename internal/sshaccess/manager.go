@@ -2,10 +2,12 @@ package sshaccess
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -66,25 +68,16 @@ computer) and restart the server. The web terminal of MOS works without SSH.
 const hookText = `#!/bin/sh
 # mos-ssh-access hook: keeps login with the password off from the start of the SSH
 # server, before plugins load. Written and removed by the SSH Access plugin.
-if [ -f /boot/config/ssh/password-login-off ] && [ -f /boot/config/ssh/root/authorized_keys ]; then
-	# only for a key without restrictions: Ed25519, ECDSA, a security key, or RSA of 2048 bits or more
-	cr=$(printf '\r')
-	while read -r type blob rest || [ -n "$type" ]; do
-		case $type in
-		ssh-ed25519 | ecdsa-sha2-nistp256 | ecdsa-sha2-nistp384 | ecdsa-sha2-nistp521 | sk-ssh-ed25519@openssh.com | sk-ecdsa-sha2-nistp256@openssh.com) min=0 ;;
-		ssh-rsa) min=2048 ;;
-		*) continue ;;
-		esac
-		bits=$(printf '%s %s\n' "$type" "${blob%"$cr"}" | /usr/bin/ssh-keygen -l -f - 2>/dev/null) || continue
-		[ "${bits%% *}" -ge "$min" ] || continue
-		/bin/mkdir -p /etc/ssh/sshd_config.d
-		printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' >/etc/ssh/sshd_config.d/00-mos-ssh-access.conf
-		break
-	done </boot/config/ssh/root/authorized_keys
+# Only while the key files are as they were when the SSH server last accepted a key from them.
+if [ -f /boot/config/ssh/password-login-off ] && [ -s /boot/config/ssh/password-login-off.sha256 ] &&
+	(cd /boot/config/ssh/root 2>/dev/null && /usr/bin/sha256sum -c --status /boot/config/ssh/password-login-off.sha256 2>/dev/null); then
+	/bin/mkdir -p /etc/ssh/sshd_config.d
+	printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' >/etc/ssh/sshd_config.d/00-mos-ssh-access.conf
 fi
 `
 
 func (m *Manager) marker() string  { return filepath.Join(m.Stick, "password-login-off") }
+func (m *Manager) seal() string    { return m.marker() + ".sha256" }
 func (m *Manager) conf() string    { return filepath.Join(m.ConfDir, confName) }
 func (m *Manager) records() string { return filepath.Join(m.Data, "keys.json") }
 func (m *Manager) changes() string { return filepath.Join(m.Data, "changes.log") }
@@ -251,13 +244,20 @@ func (m *Manager) Add(text, by string, withOptions bool) (Key, error) {
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		data = append(data, '\n')
 	}
+	data = append(data, line+"\n"...)
+	if len(data) > maxFile {
+		return k, fmt.Errorf("The key was not added: %s would grow past 1 MiB, more than is read.", path)
+	}
 	var unsure error
-	if err := writeFile(path, append(data, line+"\n"...)); errors.Is(err, errUnconfirmed) {
+	if err := writeFile(path, data); errors.Is(err, errUnconfirmed) {
 		unsure = fmt.Errorf("The key is in the file, but %w", err)
 	} else if err != nil {
 		return k, fmt.Errorf("The key was not saved: %w", err)
 	}
 	m.logChange(by, "added the key "+k.Fingerprint+" ("+k.Type+")")
+	if off, err := m.choice(); err == nil && off {
+		m.reseal()
+	}
 	rec, err := m.readRecords()
 	if err == nil {
 		rec[k.Fingerprint] = record{Added: m.Now().Format("2006-01-02 15:04"), By: by}
@@ -272,41 +272,114 @@ func (m *Manager) Add(text, by string, withOptions bool) (Key, error) {
 	return k, nil
 }
 
-// serverReads gives the key files the SSH server looks at; both, if it cannot say.
-func (m *Manager) serverReads() []string {
-	e, err := m.effective()
-	if err != nil {
-		return keyFiles
+// candidates gives the keys of root's files that could be a way in: no
+// restrictions, not of a kind that is refused here. A key is judged by its first
+// line, as the server does. notes say why a file may be ignored.
+func (m *Manager) candidates(dir string) (keys []Key, notes []string, err error) {
+	var all []Key
+	restricted := map[string]bool{}
+	for _, name := range keyFiles {
+		path := filepath.Join(dir, name)
+		found, _, err := readKeys(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, k := range found {
+			all = append(all, k)
+			// one line with restrictions is enough: the server may go by that one
+			restricted[k.Fingerprint] = restricted[k.Fingerprint] || k.Weak != ""
+		}
+		if len(found) > 0 {
+			if err := safeForSSHD(path, uint32(os.Getuid())); err != nil {
+				notes = append(notes, err.Error())
+			}
+		}
 	}
-	read := strings.Fields(e["authorizedkeysfile"])
-	return slices.DeleteFunc(slices.Clone(keyFiles), func(name string) bool { return !slices.Contains(read, ".ssh/"+name) })
+	seen := map[string]bool{}
+	for _, k := range all {
+		if !seen[k.Fingerprint] && !restricted[k.Fingerprint] {
+			keys = append(keys, k)
+		}
+		seen[k.Fingerprint] = true
+	}
+	return keys, notes, nil
 }
 
-// lastWayIn reports that the key with this fingerprint logs in and no other does.
+// current makes the running server read what is on disk, so that its answers are
+// about the configuration as it is.
+func (m *Manager) current() (map[string]string, error) {
+	if _, err := m.sshd("-t"); err != nil {
+		return nil, fmt.Errorf("The SSH server rejects its configuration: %w", err)
+	}
+	if err := m.reload(); err != nil {
+		return nil, err
+	}
+	return m.effective()
+}
+
+// lastWayIn reports that the server accepts the key with this fingerprint and no
+// other one.
 func (m *Manager) lastWayIn(dir, fingerprint string) (bool, error) {
-	this, others := false, false
-	for _, name := range m.serverReads() {
-		keys, _, err := readKeys(filepath.Join(dir, name))
-		if err != nil {
-			return false, err
+	keys, _, err := m.candidates(dir)
+	if err != nil || !slices.ContainsFunc(keys, func(k Key) bool { return k.Fingerprint == fingerprint }) {
+		return false, err
+	}
+	e, err := m.current()
+	if err != nil {
+		return false, err
+	}
+	this, other := false, false
+	err = m.ask(e, keys, true, func(fp string) bool {
+		if fp == fingerprint {
+			this = true
+		} else {
+			other = true
 		}
-		for _, k := range keys {
-			if k.Weak != "" {
-				continue
-			}
-			if err := keygenReads(m.Keygen, k.Type+" "+k.blob); errors.Is(err, errNotChecked) {
-				return false, err
-			} else if err != nil {
-				continue
-			}
-			if k.Fingerprint == fingerprint {
-				this = true
-			} else {
-				others = true
-			}
+		return other
+	})
+	return this && !other, err
+}
+
+// reseal notes which key files the server accepts a key from, for the early hook;
+// without an accepted key the note goes, and the hook leaves the password on.
+func (m *Manager) reseal() {
+	err := func() error {
+		dir, _, err := m.keyDir(false)
+		if err != nil {
+			return err
+		}
+		e, err := m.current()
+		if err != nil {
+			return err
+		}
+		return m.gettingIn(dir, e, true)
+	}()
+	if err == nil {
+		err = m.writeSeal()
+	} else {
+		err = errors.Join(err, removeFile(m.seal()))
+	}
+	if err != nil && m.Log != nil {
+		m.Log("after a restart the password is accepted until plugins have loaded: " + err.Error())
+	}
+}
+
+func (m *Manager) writeSeal() error {
+	dir, _, err := m.keyDir(false)
+	if err != nil {
+		return err
+	}
+	var sums strings.Builder
+	for _, name := range keyFiles {
+		_, data, err := readKeys(filepath.Join(dir, name))
+		if err != nil {
+			return err
+		}
+		if data != nil {
+			fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), name)
 		}
 	}
-	return this && !others, nil
+	return writeFile(m.seal(), []byte(sums.String()))
 }
 
 // Remove takes every line with this key out of root's key files.
@@ -327,6 +400,7 @@ func (m *Manager) Remove(fingerprint, by string) error {
 		return fmt.Errorf("Whether login with the password is off could not be read, so no key was removed: %w", err)
 	}
 	if off {
+		defer m.reseal() // the files change below
 		last, err := m.lastWayIn(dir, fingerprint)
 		if err != nil {
 			return fmt.Errorf("No key was removed, because it could not be checked that another one still logs in: %w", err)
@@ -438,6 +512,8 @@ func (m *Manager) effective() (map[string]string, error) {
 		k, v, _ := strings.Cut(line, " ")
 		if _, seen := values[k]; !seen {
 			values[k] = v
+		} else if k == "listenaddress" || k == "allowusers" || k == "denyusers" {
+			values[k] += " " + v
 		}
 	}
 	return values, nil
@@ -463,12 +539,20 @@ func (m *Manager) reload() error {
 	if err = wait(err); err != nil {
 		return fmt.Errorf("the SSH server did not reload: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	// The server takes its pid file away while it starts over: a second reload
+	// or a question in that moment would be lost.
+	for range 100 {
+		time.Sleep(100 * time.Millisecond)
+		if m.running() {
+			return nil
+		}
+	}
+	return errors.New("the SSH server did not come back after its reload")
 }
 
 // apply writes or removes the plugin's own configuration file, has sshd check the
 // whole configuration and reloads. On any failure the old file comes back.
-func (m *Manager) apply(off bool) (err error) {
+func (m *Manager) apply(off bool, confirm ...func(e map[string]string) error) (err error) {
 	old, err := readSmall(m.conf())
 	if errors.Is(err, fs.ErrNotExist) {
 		old = nil
@@ -507,59 +591,145 @@ func (m *Manager) apply(off bool) (err error) {
 		if e["passwordauthentication"] != "no" || e["kbdinteractiveauthentication"] != "no" {
 			return errors.New("Another line of the SSH configuration still allows the password, so nothing was changed. Look in /etc/ssh/sshd_config and sshd_config.d.")
 		}
+		if err := m.reload(); err != nil {
+			return err
+		}
+		for _, check := range confirm {
+			if err := check(e); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	return m.reload()
 }
 
-// canTurnOff says why login with the password must not be turned off, or nil.
-func (m *Manager) canTurnOff(create bool) error {
-	dir, persistent, err := m.keyDir(create)
-	if err != nil {
-		return err
+var errNoKey = errors.New("There is no key that can log in. Add one first: a key without restrictions, Ed25519 or RSA of at least 2048 bits, which the SSH server accepts.")
+
+// overridden says where a Match block would treat other clients in another way.
+func (m *Manager) overridden() (string, error) {
+	file := m.Config
+	if file == "" {
+		file = "/etc/ssh/sshd_config"
 	}
+	return matchBlock(file, filepath.Dir(file), false, 0)
+}
+
+// allowed says why login with the password must not be turned off, or nil, as
+// far as files and settings tell; whether a key gets in is the server's to say.
+func (m *Manager) allowed(dir string, persistent bool) error {
 	if !persistent {
 		return fmt.Errorf("%s is not on the boot stick, so the keys in it are gone after a restart. MOS normally links it to the stick; something else made it a folder in memory (ex. a line in boot.sh).", m.SSHDir)
+	}
+	where, err := m.overridden()
+	if err != nil {
+		return fmt.Errorf("The SSH configuration could not be read for Match blocks: %w", err)
+	}
+	if where != "" {
+		return errors.New("Login with the password cannot be called off for everybody: " + where + ", so other addresses or users may be treated differently. Take that line out first.")
 	}
 	e, err := m.effective()
 	if err != nil {
 		return err
 	}
 	switch {
+	case strings.Contains(e["allowusers"]+" "+e["denyusers"], "@"):
+		return errors.New("The SSH configuration lets users in by the address they come from (AllowUsers or DenyUsers with @), so a key that works from the server itself may not work from yours. Take the address out first.")
 	case e["pubkeyauthentication"] != "yes":
 		return errors.New("The SSH configuration does not allow login with keys (PubkeyAuthentication).")
 	case !slices.Contains([]string{"yes", "without-password", "prohibit-password"}, e["permitrootlogin"]):
 		return errors.New("The SSH configuration does not let root log in with a key (PermitRootLogin " + e["permitrootlogin"] + ").")
-	case e["authenticationmethods"] != "" && e["authenticationmethods"] != "any":
+	case e["authenticationmethods"] != "" && e["authenticationmethods"] != "any" &&
+		!slices.Contains(strings.Fields(e["authenticationmethods"]), "publickey"):
 		return errors.New("The SSH configuration asks for more than a key (AuthenticationMethods " + e["authenticationmethods"] + ").")
 	}
-	read := strings.Fields(e["authorizedkeysfile"])
-	for _, name := range keyFiles {
-		if !slices.Contains(read, ".ssh/"+name) {
-			continue
-		}
-		path := filepath.Join(dir, name)
-		keys, _, err := readKeys(path)
-		if err != nil {
+	return nil
+}
+
+// gettingIn is nil if the running server accepts one of the keys.
+func (m *Manager) gettingIn(dir string, e map[string]string, settle bool) error {
+	keys, notes, err := m.candidates(dir)
+	if err != nil {
+		return err
+	}
+	found := false
+	if len(keys) > 0 {
+		if err := m.ask(e, keys, settle, func(string) bool { found = true; return true }); err != nil {
 			return err
 		}
-		for _, k := range keys {
-			if k.Weak != "" {
-				continue
-			}
-			if err := keygenReads(m.Keygen, k.Type+" "+k.blob); errors.Is(err, errNotChecked) {
-				return err
-			} else if err != nil {
-				continue
-			}
-			if e["strictmodes"] == "yes" {
-				if err := safeForSSHD(path, uint32(os.Getuid())); err != nil {
-					return err
-				}
-			}
+	}
+	if found {
+		return nil
+	}
+	if len(notes) > 0 {
+		return fmt.Errorf("%w %s", errNoKey, strings.Join(notes, ". "))
+	}
+	if len(keys) > 0 {
+		return fmt.Errorf("%w The server was asked and refused every key here (ex. a key size or type it does not take, or a list of revoked keys).", errNoKey)
+	}
+	return errNoKey
+}
+
+// seen is allowed and gettingIn for showing: the answer is kept while nothing it rests on
+// changes, so that the page's refreshes do not keep asking the server.
+func (m *Manager) seen() error {
+	dir, persistent, err := m.keyDir(false)
+	if err != nil {
+		return err
+	}
+	if err := m.allowed(dir, persistent); err != nil {
+		return err
+	}
+	e, err := m.effective()
+	if err != nil {
+		return err
+	}
+	file, sum := filepath.Join(m.RunDir, "mos-ssh-access.asked"), m.stateSum(dir, e)
+	var last struct {
+		Sum, Why string
+		At       int64
+	}
+	if data, err := readSmall(file); err == nil && json.Unmarshal(data, &last) == nil && last.Sum == sum {
+		// a "no" is asked again soon: it may only be the server holding back
+		age := m.Now().Unix() - last.At
+		if last.Why == "" && age < 600 {
 			return nil
 		}
+		if last.Why != "" && age < 60 {
+			return errors.New(last.Why)
+		}
 	}
-	return errors.New("There is no key that can log in. Add one first: a key without restrictions, Ed25519 or RSA of at least 2048 bits.")
+	why := m.gettingIn(dir, e, false)
+	last.Sum, last.At, last.Why = sum, m.Now().Unix(), ""
+	if why != nil {
+		last.Why = why.Error()
+	}
+	if data, err := json.Marshal(last); err == nil {
+		if err := writeFile(file, data); err != nil && m.Log != nil {
+			m.Log("the server's answer could not be kept: " + err.Error())
+		}
+	}
+	return why
+}
+
+// stateSum changes when the server might answer differently.
+func (m *Manager) stateSum(dir string, e map[string]string) string {
+	h := sha256.New()
+	names := slices.Sorted(maps.Keys(e))
+	for _, n := range names {
+		fmt.Fprintln(h, n, e[n])
+	}
+	files := []string{m.PidFile, e["revokedkeys"]}
+	for _, name := range keyFiles {
+		files = append(files, filepath.Join(dir, name))
+	}
+	for _, f := range files {
+		st, err := os.Stat(f)
+		if err == nil {
+			fmt.Fprintln(h, f, st.Size(), st.Mode(), st.ModTime().UnixNano())
+		}
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 func (m *Manager) hookState() string {
@@ -587,22 +757,37 @@ func (m *Manager) setHook(on bool) error {
 	return nil
 }
 
-// PasswordOff turns login with the password off, if a key can log in.
-func (m *Manager) PasswordOff(by string) error {
-	if err := m.canTurnOff(true); err != nil {
+// off writes the choice into the server and keeps it only if a key still gets in
+// with it, as asked of the reloaded server.
+func (m *Manager) off() error {
+	dir, persistent, err := m.keyDir(true)
+	if err != nil {
 		return err
 	}
+	if err := m.allowed(dir, persistent); err != nil {
+		return err
+	}
+	if keys, _, err := m.candidates(dir); err != nil {
+		return err
+	} else if len(keys) == 0 {
+		return errNoKey
+	}
+	return m.apply(true, func(e map[string]string) error { return m.gettingIn(dir, e, true) })
+}
+
+// PasswordOff turns login with the password off, if a key can log in.
+func (m *Manager) PasswordOff(by string) error {
 	if err := os.MkdirAll(m.Stick, 0o700); err != nil {
 		return err
 	}
-	if err := m.apply(true); err != nil {
+	if err := m.off(); err != nil {
 		return err
 	}
 	if err := writeFile(m.marker(), []byte(markerText)); err != nil {
 		return errors.Join(fmt.Errorf("The choice could not be saved on the stick, so the password stays allowed: %w", err), m.apply(false), removeFile(m.marker()))
 	}
 	m.logChange(by, "turned login with the password off")
-	if err := m.setHook(true); err != nil {
+	if err := errors.Join(m.writeSeal(), m.setHook(true)); err != nil {
 		return fmt.Errorf("Login with the password is off, but the early hook could not be written, so after a restart it is open until plugins load: %w", err)
 	}
 	return nil
@@ -614,7 +799,7 @@ func (m *Manager) PasswordOn(by string) error {
 	if err := m.apply(false); err != nil {
 		return err
 	}
-	if err := errors.Join(m.setHook(false), removeFile(m.marker())); err != nil {
+	if err := errors.Join(m.setHook(false), removeFile(m.marker()), removeFile(m.seal())); err != nil {
 		return err
 	}
 	m.logChange(by, "allowed login with the password")
@@ -634,21 +819,21 @@ func (m *Manager) Start() error {
 	}
 	if !off {
 		// the marker was deleted by hand: the hook goes too
-		return errors.Join(m.setHook(false), m.apply(false))
+		return errors.Join(m.setHook(false), removeFile(m.seal()), m.apply(false))
 	}
-	if why := m.canTurnOff(true); why != nil {
+	if why := m.off(); why != nil {
 		msg := "Login with the password was left ON, so that you are not locked out. " + why.Error()
 		if m.Notify != nil {
 			m.Notify("SSH Access", msg)
 		}
-		return errors.Join(errors.New(msg), m.apply(false))
+		return errors.Join(errors.New(msg), m.apply(false), removeFile(m.seal()))
 	}
-	return errors.Join(m.apply(true), m.setHook(true))
+	return errors.Join(m.writeSeal(), m.setHook(true))
 }
 
 // Uninstall allows the password again. Keys stay.
 func (m *Manager) Uninstall(by string) error {
-	err := errors.Join(m.setHook(false), removeFile(m.marker()), m.apply(false))
+	err := errors.Join(m.setHook(false), removeFile(m.marker()), removeFile(m.seal()), m.apply(false))
 	if err != nil {
 		return err
 	}
@@ -718,7 +903,7 @@ func (m *Manager) Status() (Status, error) {
 		s.Password = e["passwordauthentication"]
 	}
 	if !s.PasswordOff {
-		if why := m.canTurnOff(false); why != nil {
+		if why := m.seen(); why != nil {
 			s.CannotTurnOff = why.Error()
 		}
 	}
@@ -726,8 +911,13 @@ func (m *Manager) Status() (Status, error) {
 		s.Problems = append(s.Problems, "You switched login with the password off, but the server allows it now. Press \"Switch it off again\" to try once more; if it cannot be done, the reason is shown.")
 	}
 	if s.PasswordOff && s.Password == "no" {
-		if why := m.canTurnOff(false); why != nil {
+		if where, err := m.overridden(); err != nil || where != "" {
+			s.Password = "unknown"
+			s.Problems = append(s.Problems, "Login with the password cannot be called off: "+where+errText(err)+". Other addresses or users may still use a password, or be refused their key.")
+		} else if why := m.seen(); errors.Is(why, errNoKey) {
 			s.Problems = append(s.Problems, "Login with the password is off and no key can log in by SSH, so nobody gets in that way. Allow the password, or add a key. "+why.Error())
+		} else if why != nil {
+			s.Problems = append(s.Problems, "Login with the password is off, and whether a key can still log in could not be checked: "+why.Error())
 		}
 	}
 	if s.Hook == "foreign" {
@@ -755,4 +945,11 @@ func (m *Manager) Status() (Status, error) {
 		s.Changes = lines[:min(len(lines), 10)]
 	}
 	return s, nil
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }

@@ -19,20 +19,32 @@ MOS itself switches the SSH server on and off. This plugin does not copy that sw
 
 ## The switch, and why you cannot lock yourself out easily
 
-- It can be turned off only when a key without restrictions is there, on the boot stick, and the SSH server's own
-  settings would accept it.
+- It can be turned off only when a key without restrictions is there, on the boot stick, and the **running SSH server
+  itself says it would take it**. The plugin offers the public half to the server over the server's own loopback
+  address; the server answers before any private key is needed, and nobody is logged in. So its own rules apply:
+  `RequiredRSASize`, `PubkeyAcceptedAlgorithms`, `RevokedKeys`, which files it reads and whether their permissions are
+  safe. No answer, or SSH switched off, counts as no.
+- The last key the server takes cannot be removed while the password is off.
+- It is refused when a question from the server itself cannot speak for everybody: a `Match` block that sets how
+  clients log in (the page names file and line), `AllowUsers` or `DenyUsers` with an `@address`, or an
+  `AuthenticationMethods` that asks for more than a key.
 - The plugin writes its own file, `/etc/ssh/sshd_config.d/00-mos-ssh-access.conf`, has `sshd` test the whole
-  configuration and reloads. If anything fails, the old file comes back. Open sessions stay.
-- At every start it checks again. If no key can log in any more, the password is left on and you are told.
+  configuration, reloads and asks again. If anything fails, the old file comes back. Open sessions stay.
+- At every start it asks again. If no key gets in any more, or SSH is off, the password is left on and you are told.
 - The web terminal of MOS works without SSH.
 - Or delete `config/ssh/password-login-off` on the boot stick and restart.
+
+What the question cannot know: whether you hold the private key, and whether your computer offers it. Log in with the
+key once before you switch the password off. A firewall between you and the server is not seen either.
 
 ## The first seconds after a restart
 
 MOS starts the SSH server before it installs plugins. While the password is switched off, the plugin therefore keeps a
-small script in `/boot/optional/scripts/boot.sh`, which runs before both. It closes the password only if
-`authorized_keys` holds a key without restrictions (Ed25519, ECDSA, a security key, or RSA of at least 2048 bits). If you have your own `boot.sh`, the plugin does
-not touch it: the page shows the lines to add, and until then the password is accepted until plugins have loaded.
+small script in `/boot/optional/scripts/boot.sh`, which runs before both. No server can be asked at that time, so it
+closes the password only while the key files (`authorized_keys`, `authorized_keys2`) are exactly as they were when the
+server last accepted a key from them. If you change them by hand, the password is accepted after the next restart until
+plugins have loaded. If you have your own `boot.sh`, the plugin does not touch it: the page shows the lines to add, and
+until then the password is accepted until plugins have loaded.
 
 ## Uninstall
 
