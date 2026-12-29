@@ -30,7 +30,8 @@ MOS itself switches the SSH server on and off. This plugin does not copy that sw
 ## The first seconds after a restart
 
 MOS starts the SSH server before it installs plugins. While the password is switched off, the plugin therefore keeps a
-small script in `/boot/optional/scripts/boot.sh`, which runs before both. If you have your own `boot.sh`, the plugin does
+small script in `/boot/optional/scripts/boot.sh`, which runs before both. It closes the password only if
+`authorized_keys` holds a key without restrictions (Ed25519, ECDSA, a security key, or RSA of at least 2048 bits). If you have your own `boot.sh`, the plugin does
 not touch it: the page shows the lines to add, and until then the password is accepted until plugins have loaded.
 
 ## Uninstall

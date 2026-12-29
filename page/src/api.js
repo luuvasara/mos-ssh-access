@@ -5,7 +5,10 @@ async function call(path, body) {
     headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await res.json();
+  // not every answer of MOS is JSON: its request limit answers in plain text
+  const data = await res.json().catch(() => null);
+  if (res.status === 429) throw new Error('MOS takes no more requests just now (it limits how many arrive per second), so this one was not carried out. Wait a few seconds and try again.');
+  if (!data) throw new Error(`MOS answered ${res.status} without the data expected. Reload the page.`);
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }

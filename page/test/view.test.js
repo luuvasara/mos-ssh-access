@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { added, base64, hasOptions, isPrivateKey, short, typeName } from '../src/view.js';
+import { added, base64, hasOptions, isPrivateKey, short, typeName, newest } from '../src/view.js';
 
 test('private keys are caught in the browser', () => {
   for (const t of ['-----BEGIN OPENSSH PRIVATE KEY-----', '-----BEGIN RSA PRIVATE KEY-----', 'PuTTY-User-Key-File-3: ssh-ed25519', '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----']) assert.ok(isPrivateKey(t), t);
@@ -26,4 +26,18 @@ test('names', () => {
   assert.equal(short('SHA256:abcdefghijklmnop'), 'SHA256:abcdefghijkl…');
   assert.equal(added({}), 'put there without this page');
   assert.equal(added({ added: '2026-12-29 15:00', by: 'root' }), 'added 2026-12-29 15:00 by root');
+});
+
+test('an older answer that arrives late is dropped', async () => {
+  const waiting = [];
+  const ask = newest(() => new Promise((resolve, reject) => waiting.push({ resolve, reject })));
+  const first = ask();
+  const second = ask();
+  waiting[1].resolve('new');
+  assert.deepEqual(await second, { value: 'new' });
+  waiting[0].resolve('old');
+  assert.equal(await first, null);
+  const failed = ask();
+  waiting[2].reject(new Error('no'));
+  assert.equal((await failed).error.message, 'no');
 });

@@ -22,6 +22,8 @@
             <v-switch :model-value="!status.password_off" color="primary" aria-label="Allow login with the password" hide-details density="compact"
               :loading="busy === 'password'" :disabled="!!busy || (!status.password_off && !!status.cannot_turn_off)" @update:model-value="setPassword" />
           </Field>
+          <v-btn v-if="status.password_off && status.password_login === 'yes'" size="small" variant="tonal" color="primary" class="mt-2"
+            :loading="busy === 'password'" :disabled="!!busy" @click="setPassword(false)">Switch it off again</v-btn>
           <v-alert v-if="passwordError" type="error" variant="tonal" density="compact" class="mt-2">{{ passwordError }}</v-alert>
           <v-alert v-if="status.password_off && status.hook === 'foreign'" type="info" variant="tonal" density="compact" class="mt-2">
             <div>
@@ -119,7 +121,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 import { ssh, userName } from './api.js';
 import Field from './Field.vue';
 import Help from './Help.vue';
-import { added, base64, hasOptions, isPrivateKey, privateMessage, short, typeName } from './view.js';
+import { added, base64, hasOptions, isPrivateKey, newest, privateMessage, short, typeName } from './view.js';
 
 const status = ref(null);
 const text = ref('');
@@ -137,17 +139,22 @@ let timer;
 const restricted = computed(() => hasOptions(text.value));
 const passwordNote = computed(() => {
   const s = status.value;
+  if (s.password_off && s.password_login === 'yes') return 'Chosen off, but the server allows the password now.';
   if (s.password_off) return 'Off: only the keys below log in. Passwords cannot be guessed over SSH. The web page and web terminal of MOS still use your password.';
   if (s.cannot_turn_off) return `It cannot be switched off yet. ${s.cannot_turn_off}`;
   return 'On, as MOS comes: anyone who reaches the server can try passwords. Log in with your key once before switching this off.';
 });
 
+const askStatus = newest(() => ssh('status'));
+
 async function load() {
-  try {
-    status.value = await ssh('status');
+  const answer = await askStatus();
+  if (!answer) return;
+  if (answer.error) {
+    lost.value = answer.error.message;
+  } else {
+    status.value = answer.value;
     lost.value = '';
-  } catch (e) {
-    lost.value = e.message;
   }
 }
 

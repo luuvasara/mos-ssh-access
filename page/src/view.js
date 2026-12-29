@@ -27,3 +27,14 @@ export function typeName(key) {
 }
 
 export const added = (key) => (key.added ? `added ${key.added} by ${key.by}` : 'put there without this page');
+
+// Only the answer to the newest question counts: an older one may arrive later and show
+// what is no longer so, ex. a key that has been removed since. Gives null for those.
+export function newest(ask) {
+  let asked = 0;
+  return async () => {
+    const mine = ++asked;
+    const answer = await ask().then((value) => ({ value }), (error) => ({ error }));
+    return mine === asked ? answer : null;
+  };
+}

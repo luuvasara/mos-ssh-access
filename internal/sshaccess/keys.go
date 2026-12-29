@@ -182,16 +182,21 @@ func CheckPasted(keygen, text string, withOptions bool) (Key, string, error) {
 	return k, text, nil
 }
 
+// errNotChecked is not a verdict on the key: ssh-keygen gave none.
+var errNotChecked = errors.New("ssh-keygen could not be run")
+
 // keygenReads asks OpenSSH itself whether the line holds a key.
 func keygenReads(keygen, line string) error {
-	cmd := exec.Command(keygen, "-l", "-f", "-")
+	cmd, wait, done := bounded(toolLimit, keygen, "-l", "-f", "-")
+	defer done()
 	cmd.Stdin = strings.NewReader(line + "\n")
 	var errOut bytes.Buffer
 	cmd.Stderr = &errOut
-	if _, err := cmd.Output(); err != nil {
+	_, err := cmd.Output()
+	if err = wait(err); err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			return fmt.Errorf("ssh-keygen could not be run, so the key was not checked and not added: %w", err)
+			return fmt.Errorf("%w, so the key was not checked: %w", errNotChecked, err)
 		}
 		return fmt.Errorf("ssh-keygen does not accept this key: %s", strings.TrimSpace(errOut.String()))
 	}

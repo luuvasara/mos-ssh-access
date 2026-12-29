@@ -1,0 +1,241 @@
+package sshaccess
+
+// What must hold when a read or a write fails, a program does not come back, or
+// the key file was changed by hand.
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A file over the size limit stands for one that cannot be read just now.
+var unreadable = strings.Repeat("x\n", maxFile)
+
+func TestUnreadFilesAreNotWrittenOver(t *testing.T) {
+	f := newFake(t)
+	must(t, os.MkdirAll(f.Data, 0o700))
+	write(t, f.records(), unreadable)
+	write(t, f.changes(), unreadable)
+	line, _ := newKey(t, "a")
+	k, err := f.Add(line, "admin", false)
+	wantError(t, err, "date could not be saved")
+	if read(f.records()) != unreadable {
+		t.Error("the record of dates was written over")
+	}
+	wantError(t, f.Remove(k.Fingerprint, "admin"), "could not be saved")
+	if read(f.records()) != unreadable {
+		t.Error("the record of dates was written over at removal")
+	}
+	if read(f.changes()) != unreadable {
+		t.Error("the list of changes was written over")
+	}
+}
+
+func TestDamagedRecordsStartAgain(t *testing.T) {
+	f := newFake(t)
+	must(t, os.MkdirAll(f.Data, 0o700))
+	write(t, f.records(), "{half")
+	line, _ := newKey(t, "a")
+	_, err := f.Add(line, "admin", false)
+	must(t, err)
+	s, err := f.Status()
+	must(t, err)
+	if s.Keys[0].By != "admin" {
+		t.Fatalf("%+v", s.Keys)
+	}
+}
+
+func TestUnreadChoiceChangesNothing(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	k, err := f.Add(line, "admin", false)
+	must(t, err)
+	must(t, f.PasswordOff("admin"))
+	// the folder of the choice cannot be looked into: not the same as no choice
+	write(t, f.root+"/afile", "")
+	f.Stick = f.root + "/afile"
+	wantError(t, f.Start(), "could not be read")
+	if _, err := os.Stat(f.conf()); err != nil {
+		t.Error("the password was allowed")
+	}
+	if f.hookState() != "ours" {
+		t.Error("the early hook was taken away")
+	}
+	wantError(t, f.Remove(k.Fingerprint, "admin"), "could not be read")
+	s, err := f.Status()
+	must(t, err)
+	if !strings.Contains(strings.Join(s.Problems, " "), "could not be read") {
+		t.Errorf("nothing said: %v", s.Problems)
+	}
+}
+
+// A line whose start reads like a key, which OpenSSH does not accept.
+const hollow = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 cut off"
+
+func TestLastKeyOpenSSHAccepts(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	k, err := f.Add(line, "admin", false)
+	must(t, err)
+	must(t, f.PasswordOff("admin"))
+	write(t, f.authorized(), read(f.authorized())+hollow+"\n")
+	wantError(t, f.Remove(k.Fingerprint, "admin"), "last key")
+	if !strings.Contains(read(f.authorized()), line) {
+		t.Fatal("removed")
+	}
+}
+
+func TestLastKeyInAFileSSHDoesNotRead(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	other, _ := newKey(t, "b")
+	k, err := f.Add(line, "admin", false)
+	must(t, err)
+	write(t, f.authorized()+"2", other+"\n")
+	write(t, f.Config, "Include "+f.ConfDir+"/*.conf\nKbdInteractiveAuthentication no\nPermitRootLogin yes\nAuthorizedKeysFile .ssh/authorized_keys\n")
+	must(t, f.PasswordOff("admin"))
+	wantError(t, f.Remove(k.Fingerprint, "admin"), "last key")
+}
+
+func TestNoWorkingKeyIsSaid(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	_, err := f.Add(line, "admin", false)
+	must(t, err)
+	must(t, f.PasswordOff("admin"))
+	write(t, f.authorized(), "restrict "+line+"\n")
+	s, err := f.Status()
+	must(t, err)
+	if !strings.Contains(strings.Join(s.Problems, " "), "no key can log in") {
+		t.Fatalf("nothing said: %v", s.Problems)
+	}
+}
+
+// The early hook runs before the plugin: it may close the password only for a key
+// that the plugin would count.
+func TestHookWantsAKeyThatLogsIn(t *testing.T) {
+	good, _ := newKey(t, "a b c")
+	rsa, _ := newKey(t, "r", "-t", "rsa", "-b", "2048")
+	short, _ := newKey(t, "s", "-t", "rsa", "-b", "1024")
+	ecdsa, _ := newKey(t, "e", "-t", "ecdsa")
+	typeAndBlob := strings.Join(strings.Fields(good)[:2], " ")
+	for name, c := range map[string]struct {
+		keys   string
+		closed bool
+	}{
+		"ed25519":           {good + "\n", true},
+		"rsa":               {rsa + "\n", true},
+		"ecdsa":             {ecdsa + "\n", true},
+		"no newline at end": {"# note\n\n" + good, true},
+		"no comment":        {typeAndBlob + "\n", true},
+		"CRLF, no comment":  {typeAndBlob + "\r\n", true},
+		"short then good":   {short + "\n" + good + "\n", true},
+		"nothing":           {"", false},
+		"short rsa":         {short + "\n", false},
+		"restricted":        {"restrict " + good + "\n", false},
+		"restricted, space": {`command="echo ssh-ed25519 x" ` + good + "\n", false},
+		"commented out":     {"# " + good + "\n", false},
+		"hollow":            {hollow + "\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := t.TempDir()
+			must(t, os.MkdirAll(d+"/ssh/root", 0o700))
+			write(t, d+"/ssh/password-login-off", "")
+			write(t, d+"/ssh/root/authorized_keys", c.keys)
+			script := strings.ReplaceAll(strings.ReplaceAll(hookText, "/boot/config/ssh", d+"/ssh"), "/etc/ssh/sshd_config.d", d+"/conf.d")
+			write(t, d+"/boot.sh", script)
+			out, err := exec.Command("/bin/sh", d+"/boot.sh").CombinedOutput()
+			if err != nil || len(out) != 0 {
+				t.Fatalf("%v: %s", err, out)
+			}
+			_, err = os.Stat(d + "/conf.d/" + confName)
+			if closed := err == nil; closed != c.closed {
+				t.Fatalf("password closed: %v, want %v", closed, c.closed)
+			}
+		})
+	}
+}
+
+func TestHalfARemovalIsSaidAndNoted(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	k, err := f.Add(line, "admin", false)
+	must(t, err)
+	// authorized_keys2 is a link: read, never written
+	write(t, f.root+"/elsewhere", line+"\n")
+	must(t, os.Symlink(f.root+"/elsewhere", f.authorized()+"2"))
+	err = f.Remove(k.Fingerprint, "admin")
+	wantError(t, err, "removed from authorized_keys, but not from authorized_keys2")
+	if !strings.Contains(read(f.changes()), "removed the key "+k.Fingerprint+" from authorized_keys only") {
+		t.Errorf("not noted: %s", read(f.changes()))
+	}
+}
+
+// quickly fails the test if a call does not come back.
+func quickly(t *testing.T, call func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(15 * time.Second):
+		t.Fatal("did not come back within 15 seconds")
+		return nil
+	}
+}
+
+func TestProgramsThatDoNotComeBack(t *testing.T) {
+	short(t)
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	stuck := f.root + "/stuck"
+	must(t, os.WriteFile(stuck, []byte("#!/bin/sh\nsleep 40\n"), 0o700))
+	f.Keygen = stuck
+	if err := quickly(t, func() error { _, err := f.Add(line, "admin", false); return err }); err == nil {
+		t.Fatal("added unchecked")
+	}
+	if read(f.authorized()) != "" {
+		t.Fatal("written")
+	}
+}
+
+// A reload script that leaves a child holding its output.
+func TestReloadWithAChildLeft(t *testing.T) {
+	short(t)
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	_, err := f.Add(line, "admin", false)
+	must(t, err)
+	sleep := exec.Command("sleep", "60")
+	must(t, sleep.Start())
+	defer sleep.Process.Kill()
+	write(t, f.PidFile, strconv.Itoa(sleep.Process.Pid))
+	child := filepath.Join(f.root, "child")
+	f.Reload = []string{"/bin/sh", "-c", "sleep 40 & echo $! >" + child}
+	defer func() {
+		if pid, err := strconv.Atoi(strings.TrimSpace(read(child))); err == nil {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+			}
+		}
+	}()
+	must(t, quickly(t, func() error { return f.PasswordOff("admin") }))
+}
+
+// short makes the limits short for one test.
+func short(t *testing.T) {
+	tool, reload, pipe := toolLimit, reloadLimit, pipeLimit
+	toolLimit, reloadLimit, pipeLimit = time.Second, time.Second, time.Second
+	t.Cleanup(func() { toolLimit, reloadLimit, pipeLimit = tool, reload, pipe })
+}
+
+func (f *fake) wantedOff() bool {
+	off, err := f.choice()
+	return off || err != nil
+}
