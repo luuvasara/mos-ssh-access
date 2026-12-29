@@ -2,7 +2,7 @@
 
 // A private key pasted by mistake never leaves the browser.
 export function isPrivateKey(text) {
-  return /PRIVATE[ -](KEY|LINES)|PUTTY-USER-KEY-FILE/i.test(text);
+  return /(BEGIN|END)( [A-Z0-9]+)* PRIVATE KEY|PUTTY-USER-KEY-FILE|PRIVATE-LINES:/i.test(text);
 }
 
 export const privateMessage = 'That is a PRIVATE key. It was not sent to the server. Paste the public key instead: the one line from the file ending in .pub. If the private key was sent or shown anywhere else, make a new pair.';

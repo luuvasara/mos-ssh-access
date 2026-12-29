@@ -113,7 +113,11 @@ func (m *Manager) keyDir(create bool) (dir string, persistent bool, err error) {
 		if !create {
 			return stick, true, nil
 		}
-		if err := errors.Join(os.MkdirAll(stick, 0o700), os.Symlink(stick, m.SSHDir)); err != nil {
+		// in turn: no link to a folder that could not be made
+		if err := os.MkdirAll(stick, 0o700); err != nil {
+			return "", false, err
+		}
+		if err := os.Symlink(stick, m.SSHDir); err != nil {
 			return "", false, err
 		}
 	} else if err != nil {
@@ -247,7 +251,10 @@ func (m *Manager) Add(text, by string, withOptions bool) (Key, error) {
 	if len(data) > 0 && data[len(data)-1] != '\n' {
 		data = append(data, '\n')
 	}
-	if err := writeFile(path, append(data, line+"\n"...)); err != nil {
+	var unsure error
+	if err := writeFile(path, append(data, line+"\n"...)); errors.Is(err, errUnconfirmed) {
+		unsure = fmt.Errorf("The key is in the file, but %w", err)
+	} else if err != nil {
 		return k, fmt.Errorf("The key was not saved: %w", err)
 	}
 	m.logChange(by, "added the key "+k.Fingerprint+" ("+k.Type+")")
@@ -255,6 +262,9 @@ func (m *Manager) Add(text, by string, withOptions bool) (Key, error) {
 	if err == nil {
 		rec[k.Fingerprint] = record{Added: m.Now().Format("2006-01-02 15:04"), By: by}
 		err = m.writeRecords(rec)
+	}
+	if unsure != nil {
+		return k, unsure
 	}
 	if err != nil {
 		return k, fmt.Errorf("The key was added, but its date could not be saved: %w", err)
@@ -326,6 +336,7 @@ func (m *Manager) Remove(fingerprint, by string) error {
 		}
 	}
 	var done []string
+	var unsure error
 	for _, name := range keyFiles {
 		path := filepath.Join(dir, name)
 		_, old, err := readKeys(path)
@@ -341,6 +352,9 @@ func (m *Manager) Remove(fingerprint, by string) error {
 				continue
 			}
 			err = writeFile(path, []byte(strings.Join(kept, "")))
+			if errors.Is(err, errUnconfirmed) {
+				unsure, err = fmt.Errorf("The key was removed, but %w", err), nil
+			}
 		}
 		if err != nil {
 			if len(done) == 0 {
@@ -357,6 +371,9 @@ func (m *Manager) Remove(fingerprint, by string) error {
 	if err == nil {
 		delete(rec, fingerprint)
 		err = m.writeRecords(rec)
+	}
+	if unsure != nil {
+		return unsure
 	}
 	if err != nil {
 		return fmt.Errorf("The key was removed, but the record of dates could not be saved: %w", err)
@@ -465,6 +482,13 @@ func (m *Manager) apply(off bool) (err error) {
 		if err := os.MkdirAll(m.ConfDir, 0o755); err != nil {
 			return err
 		}
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, restore(m.conf(), old), m.reload())
+		}
+	}()
+	if off {
 		err = writeFile(m.conf(), []byte(confText))
 	} else {
 		err = removeFile(m.conf())
@@ -472,11 +496,6 @@ func (m *Manager) apply(off bool) (err error) {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, restore(m.conf(), old), m.reload())
-		}
-	}()
 	if _, err := m.sshd("-t"); err != nil {
 		return fmt.Errorf("The SSH server rejects its configuration, so nothing was changed: %w", err)
 	}
@@ -580,7 +599,7 @@ func (m *Manager) PasswordOff(by string) error {
 		return err
 	}
 	if err := writeFile(m.marker(), []byte(markerText)); err != nil {
-		return errors.Join(fmt.Errorf("The choice could not be saved on the stick, so the password stays allowed: %w", err), m.apply(false))
+		return errors.Join(fmt.Errorf("The choice could not be saved on the stick, so the password stays allowed: %w", err), m.apply(false), removeFile(m.marker()))
 	}
 	m.logChange(by, "turned login with the password off")
 	if err := m.setHook(true); err != nil {

@@ -9,6 +9,8 @@ mutate() { # file, sed expression, what is broken
 	rm -rf /root/mut && cp -R . /root/mut
 	sed -i "$2" "/root/mut/$1"
 	if cmp -s "$1" "/root/mut/$1"; then echo "MUTATION DID NOT APPLY: $3"; bad=1; return; fi
+	# a change that does not compile would look noticed
+	if ! (cd /root/mut && go test -count=1 -run '^$' ./internal/... >/root/mut.log 2>&1); then echo "DOES NOT COMPILE: $3"; bad=1; return; fi
 	if (cd /root/mut && go test -count=1 ./internal/... >/root/mut.log 2>&1); then echo "NOT NOTICED: $3"; bad=1; else echo "noticed: $3"; fi
 }
 K=internal/sshaccess/keys.go M=internal/sshaccess/manager.go F=internal/sshaccess/files.go
@@ -19,7 +21,7 @@ mutate $K 's/"cert-authority") {/"no-such-option") {/' "cert-authority accepted"
 mutate $K 's/case k.Options != "":/case false:/' "a restricted key counts as a way in"
 mutate $M 's/if h.Fingerprint == k.Fingerprint {/if false {/' "duplicates accepted"
 mutate $M 's/if last {/if false \&\& last {/' "the last key can be removed"
-mutate $M 's/if !persistent {/if false {/' "keys in memory count"
+mutate $M 's/if !persistent {/if !persistent \&\& false {/' "keys in memory count"
 mutate $M 's/case e\["pubkeyauthentication"\] != "yes":/case false:/' "PubkeyAuthentication not looked at"
 mutate $M 's/if err := safeForSSHD(path, uint32(os.Getuid())); err != nil {/if err := error(nil); err != nil {/' "StrictModes not looked at"
 mutate $M 's/if _, err := m.sshd("-t"); err != nil {/if false {/' "configuration not tested by sshd"

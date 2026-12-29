@@ -41,3 +41,8 @@ test('an older answer that arrives late is dropped', async () => {
   waiting[2].reject(new Error('no'));
   assert.equal((await failed).error.message, 'no');
 });
+
+test('a public key whose comment speaks of private keys is a public key', () => {
+  for (const c of ['private key laptop', 'not the PRIVATE KEY', 'private-lines']) assert.ok(!isPrivateKey(`ssh-ed25519 AAAAC3Nz ${c}`), c);
+  for (const t of ['-----END OPENSSH PRIVATE KEY-----', '-----BEGIN ENCRYPTED PRIVATE KEY-----', 'PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 14', 'Private-Lines: 1']) assert.ok(isPrivateKey(t), t);
+});

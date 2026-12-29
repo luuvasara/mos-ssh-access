@@ -55,6 +55,21 @@ func writeFile(path string, data []byte) error {
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return err
 	}
+	return confirm(dir)
+}
+
+// errUnconfirmed: the change is made, but it may not be on disk yet.
+var errUnconfirmed = errors.New("writing it to disk could not be confirmed")
+
+func confirm(dir string) error {
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w: %w", errUnconfirmed, err)
+	}
+	return nil
+}
+
+// syncDir puts a folder's change on disk; a variable so that tests can fail it.
+var syncDir = func(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err
@@ -62,11 +77,16 @@ func writeFile(path string, data []byte) error {
 	return errors.Join(d.Sync(), d.Close())
 }
 
+// removeFile takes a file away, on disk too; a missing file is no error.
 func removeFile(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	err := os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	return nil
+	return confirm(filepath.Dir(path))
 }
 
 // restore puts a file back as it was; a nil old means it did not exist.

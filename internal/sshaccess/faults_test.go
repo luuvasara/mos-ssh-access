@@ -4,6 +4,7 @@ package sshaccess
 // the key file was changed by hand.
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -238,4 +239,69 @@ func short(t *testing.T) {
 func (f *fake) wantedOff() bool {
 	off, err := f.choice()
 	return off || err != nil
+}
+
+func TestNoDanglingLink(t *testing.T) {
+	f := newFake(t)
+	must(t, os.Remove(f.SSHDir))
+	write(t, f.root+"/afile", "")
+	f.Stick = f.root + "/afile" // no folder can be made under it
+	if err := f.PasswordOff("admin"); err == nil {
+		t.Fatal("switched off")
+	}
+	if _, err := os.Lstat(f.SSHDir); err == nil {
+		t.Fatal("a link to nothing was left")
+	}
+}
+
+func TestCommentAboutPrivateKeys(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "not the private key")
+	_, err := f.Add(line, "admin", false)
+	must(t, err)
+}
+
+// unsynced makes every sync of a folder fail, as a stick that goes away does.
+func unsynced(t *testing.T) {
+	old := syncDir
+	syncDir = func(string) error { return errors.New("the stick is gone") }
+	t.Cleanup(func() { syncDir = old })
+}
+
+func TestUnconfirmedWriteLeavesNothingHalfDone(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	_, err := f.Add(line, "admin", false)
+	must(t, err)
+	unsynced(t)
+	wantError(t, f.PasswordOff("admin"), "could not be confirmed")
+	if _, err := os.Stat(f.conf()); err == nil || f.wantedOff() {
+		t.Fatal("left behind")
+	}
+	other, _ := newKey(t, "b")
+	_, err = f.Add(other, "admin", false)
+	wantError(t, err, "could not be confirmed")
+	if strings.Contains(err.Error(), "was not saved") || !strings.Contains(read(f.changes()), "added the key") {
+		t.Fatalf("said or noted wrongly: %v", err)
+	}
+	wantError(t, removeFile(f.authorized()), "could not be confirmed")
+}
+
+func TestUnconfirmedChoiceIsTakenBack(t *testing.T) {
+	f := newFake(t)
+	line, _ := newKey(t, "a")
+	_, err := f.Add(line, "admin", false)
+	must(t, err)
+	old := syncDir
+	syncDir = func(dir string) error {
+		if dir == f.Stick {
+			return errors.New("the stick is gone")
+		}
+		return old(dir)
+	}
+	t.Cleanup(func() { syncDir = old })
+	wantError(t, f.PasswordOff("admin"), "the password stays allowed")
+	if _, err := os.Stat(f.conf()); err == nil || f.wantedOff() {
+		t.Fatal("left behind")
+	}
 }

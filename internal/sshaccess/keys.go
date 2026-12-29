@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -134,9 +135,12 @@ func printable(s string) string {
 // privateKey reports text that holds a private key. It is looked for first, and
 // such text is never written, logged or repeated back.
 func privateKey(text string) bool {
-	u := strings.ToUpper(text)
-	return strings.Contains(u, "PRIVATE KEY") || strings.Contains(u, "PUTTY-USER-KEY-FILE") || strings.Contains(u, "PRIVATE-LINES")
+	return privateMarks.MatchString(text)
 }
+
+// The headers of private key files, not the words: a public key's comment may
+// well speak of private keys.
+var privateMarks = regexp.MustCompile(`(?i)(BEGIN|END)( [A-Z0-9]+)* PRIVATE KEY|PUTTY-USER-KEY-FILE|PRIVATE-LINES:`)
 
 // CheckPasted checks text pasted to be added. withOptions says the person has
 // seen the restrictions of the key and wants them.

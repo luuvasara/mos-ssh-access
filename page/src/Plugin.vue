@@ -55,7 +55,7 @@
             <v-alert v-if="ask === k.fingerprint" type="warning" variant="tonal" density="compact" class="mt-2">
               Whoever uses this key can no longer log in. Sessions that are open now stay open.
               <div class="d-flex ga-2 mt-2">
-                <v-btn size="small" color="error" :loading="busy === 'remove'" @click="remove(k)">Remove it</v-btn>
+                <v-btn size="small" color="error" :loading="busy === 'remove'" :disabled="!!busy" @click="remove(k)">Remove it</v-btn>
                 <v-btn size="small" variant="text" @click="ask = ''">Keep it</v-btn>
               </div>
             </v-alert>
@@ -74,9 +74,9 @@
             (stop before adding it to GitHub).
           </p>
           <v-textarea v-model="text" label="Public key" placeholder="ssh-ed25519 AAAA... name@computer" rows="3" auto-grow spellcheck="false" autocomplete="off"
-            hide-details @update:model-value="typed" />
+            hide-details :disabled="busy === 'add'" @update:model-value="typed" />
           <p class="text-body-2 mt-1">One line. It is checked before it is saved. Never paste the file without .pub: that is the private key.</p>
-          <v-checkbox v-if="restricted" v-model="keep" density="compact" hide-details label="Keep these restrictions (the line starts with options such as command=, which limit what the login may do)" />
+          <v-checkbox v-if="restricted" v-model="keep" :disabled="busy === 'add'" density="compact" hide-details label="Keep these restrictions (the line starts with options such as command=, which limit what the login may do)" />
           <v-alert v-if="addError" type="error" variant="tonal" density="compact" class="mt-2">{{ addError }}</v-alert>
           <div class="d-flex flex-wrap align-center ga-3 mt-3">
             <v-btn color="primary" :loading="busy === 'add'" :disabled="!!busy || !text.trim()" @click="add">Add key</v-btn>
@@ -135,6 +135,7 @@ const removeError = ref('');
 const passwordError = ref('');
 let who = 'unknown';
 let timer;
+let gone = false;
 
 const restricted = computed(() => hasOptions(text.value));
 const passwordNote = computed(() => {
@@ -171,6 +172,7 @@ async function typed() {
 }
 
 async function run(what, error, ...args) {
+  if (busy.value) return false; // one change at a time
   busy.value = what;
   error.value = '';
   done.value = '';
@@ -205,9 +207,13 @@ const setPassword = (allow) => run('password', passwordError, 'password', allow 
 onMounted(async () => {
   who = await userName();
   await load();
+  if (gone) return; // the page was left while it loaded
   timer = setInterval(() => { if (!busy.value && !document.hidden) load(); }, 10000);
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  gone = true;
+  clearInterval(timer);
+});
 </script>
 
 <style scoped>
