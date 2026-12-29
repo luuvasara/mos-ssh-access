@@ -1,0 +1,21 @@
+#!/bin/bash
+# Functions MOS calls for the SSH Access plugin.
+# MOS starts plugins at boot with a short PATH; the program is named in full.
+
+# The configuration of the SSH server is in memory: write it again at each boot.
+mos_start() {
+	/usr/bin/plugins/mos-ssh-access start >/dev/null
+}
+
+install() {
+	/usr/bin/plugins/mos-ssh-access start >/dev/null
+}
+
+plugin_update() {
+	/usr/bin/plugins/mos-ssh-access start >/dev/null
+}
+
+# Login with the password is allowed again; the keys stay.
+uninstall() {
+	/usr/bin/plugins/mos-ssh-access uninstall >/dev/null
+}

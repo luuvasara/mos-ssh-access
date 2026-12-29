@@ -1,0 +1,32 @@
+#!/bin/sh
+# Controls for the checks: each one is broken in a copy, and the tests must fail.
+# Run by test.sh in its container, from the source folder.
+set -eu
+[ -f /.dockerenv ] || { echo "only in a throwaway container" >&2; exit 2; }
+bad=0 n=0
+mutate() { # file, sed expression, what is broken
+	n=$((n + 1))
+	rm -rf /root/mut && cp -R . /root/mut
+	sed -i "$2" "/root/mut/$1"
+	if cmp -s "$1" "/root/mut/$1"; then echo "MUTATION DID NOT APPLY: $3"; bad=1; return; fi
+	if (cd /root/mut && go test -count=1 ./internal/... >/root/mut.log 2>&1); then echo "NOT NOTICED: $3"; bad=1; else echo "noticed: $3"; fi
+}
+K=internal/sshaccess/keys.go M=internal/sshaccess/manager.go F=internal/sshaccess/files.go
+mutate $K 's/if privateKey(text) {/if false {/' "private keys are not looked for first"
+mutate $K 's/const MinRSA = 2048/const MinRSA = 512/' "short RSA accepted"
+mutate $K 's/if !withOptions {/if false {/' "restrictions accepted silently"
+mutate $K 's/"cert-authority") {/"no-such-option") {/' "cert-authority accepted"
+mutate $K 's/case k.Options != "":/case false:/' "a restricted key counts as a way in"
+mutate $M 's/if h.Fingerprint == k.Fingerprint {/if false {/' "duplicates accepted"
+mutate $M 's/if m.wantedOff() \&\& counts \&\& others == 0 {/if false {/' "the last key can be removed"
+mutate $M 's/if !persistent {/if false {/' "keys in memory count"
+mutate $M 's/case e\["pubkeyauthentication"\] != "yes":/case false:/' "PubkeyAuthentication not looked at"
+mutate $M 's/if err := safeForSSHD(path, uint32(os.Getuid())); err != nil {/if err := error(nil); err != nil {/' "StrictModes not looked at"
+mutate $M 's/if _, err := m.sshd("-t"); err != nil {/if false {/' "configuration not tested by sshd"
+mutate $M 's/if e\["passwordauthentication"\] != "no" ||/if false \&\&/' "another line winning is not noticed"
+mutate $M 's/err = errors.Join(err, restore(m.conf(), old), m.reload())/_ = old/' "old file not restored"
+mutate $M 's/return errors.Join(errors.New(msg), m.apply(false))/return errors.Join(m.apply(true))/' "password switched off at start without a key"
+mutate $M 's/case on \&\& state == "none":/case on:/' "the owner's boot.sh overwritten"
+mutate $F 's/!st.Mode().IsRegular() {\n/X/; s/err == nil \&\& !st.Mode().IsRegular() {/false \&\& st != nil {/' "a link replaced"
+echo "=== $n checks broken on purpose, all noticed: $([ $bad = 0 ] && echo yes || echo NO)"
+exit $bad
