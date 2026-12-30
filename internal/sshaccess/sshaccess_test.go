@@ -305,6 +305,7 @@ func TestRejectedConfigurationComesBack(t *testing.T) {
 	must(t, f.PasswordOff("admin"))
 	f.config(t, "PermitRootLogin yes\nNoSuchWord yes\n")
 	wantError(t, f.PasswordOn("admin"), "rejects its configuration")
+	stillListens(t, f)
 	if _, err := os.Stat(f.conf()); err != nil || !f.wantedOff() {
 		t.Fatal("the choice did not stay as it was")
 	}

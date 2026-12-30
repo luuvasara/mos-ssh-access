@@ -239,7 +239,7 @@ func TestReloadWithAChildLeft(t *testing.T) {
 	defer sleep.Process.Kill()
 	write(t, f.PidFile, strconv.Itoa(sleep.Process.Pid))
 	child := filepath.Join(f.root, "child")
-	f.Reload = []string{"/bin/sh", "-c", "sleep 40 & echo $! >" + child}
+	f.Reload = []string{"/bin/sh", "-c", "sleep 40 & echo $! >" + child + "; sleep 0.1; echo " + strconv.Itoa(sleep.Process.Pid) + " >" + f.PidFile}
 	defer func() {
 		if pid, err := strconv.Atoi(strings.TrimSpace(read(child))); err == nil {
 			if p, err := os.FindProcess(pid); err == nil {

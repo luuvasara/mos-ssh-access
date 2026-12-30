@@ -24,12 +24,17 @@ MOS itself switches the SSH server on and off. This plugin does not copy that sw
   address; the server answers before any private key is needed, and nobody is logged in. So its own rules apply:
   `RequiredRSASize`, `PubkeyAcceptedAlgorithms`, `RevokedKeys`, which files it reads and whether their permissions are
   safe. No answer, or SSH switched off, counts as no.
-- The last key the server takes cannot be removed while the password is off.
+- A key written on several lines counts by the first line the server reads for it, in the order of
+  `AuthorizedKeysFile`: restrictions there, and it does not count.
+- While the password is off, a key is not removed if it may be the last way in: no other key is sure to log in, and this
+  one is taken by the server or has restrictions.
 - It is refused when a question from the server itself cannot speak for everybody: a `Match` block that sets how
   clients log in (the page names file and line), `AllowUsers` or `DenyUsers` with an `@address`, or an
-  `AuthenticationMethods` that asks for more than a key.
+  `AuthenticationMethods` that asks for more than a key. So do `AuthorizedKeysCommand` (a program may give the same
+  key with restrictions) and an `Include` or key file named in a way the plugin cannot follow, ex. with `~` or `[ ]`.
 - The plugin writes its own file, `/etc/ssh/sshd_config.d/00-mos-ssh-access.conf`, has `sshd` test the whole
-  configuration, reloads and asks again. If anything fails, the old file comes back. Open sessions stay.
+  configuration, reloads and asks the new server. If anything fails, the old file comes back. The server is not told to
+  reload a configuration it rejects, which would stop it from listening. Open sessions stay.
 - At every start it asks again. If no key gets in any more, or SSH is off, the password is left on and you are told.
 - The web terminal of MOS works without SSH.
 - Or delete `config/ssh/password-login-off` on the boot stick and restart.
@@ -48,7 +53,8 @@ until then the password is accepted until plugins have loaded.
 
 ## Uninstall
 
-Login with the password is allowed again. The keys stay.
+Login with the password is allowed again. The keys stay. If another file of the SSH configuration is broken at that
+moment, the running server cannot be changed: it keeps running as it was, and you are told to restart the server.
 
 ## Install
 

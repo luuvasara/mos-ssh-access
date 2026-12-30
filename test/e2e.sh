@@ -240,6 +240,44 @@ if [ "${FAT:-}" != 1 ]; then
 	check "a key in a file the server ignores is no second way in" keeps "$fp"
 	check "and the first still logs in" bykey
 fi
+# Ways to be left without any login.
+reset; add "$pub"; $P password off tester >/dev/null
+echo "restrict $pub" >>$keys
+check "a second, restricted line of the only key does not make it removable" keeps "$fp"
+check "which still logs in" bykey
+
+reset; add "$pub"; $P password off tester >/dev/null
+echo 'NoSuchWord yes' >/etc/ssh/sshd_config.d/60-other.conf
+check "another broken file: allowing the password is refused" says "rejects" $P password on tester
+check "and SSH still answers" bykey
+rm /etc/ssh/sshd_config.d/60-other.conf
+
+reset; add "$pub"
+mkdir -p '/etc/ssh/my conf'
+printf 'Match Address 192.0.2.0/24\n  PubkeyAuthentication no\n' >'/etc/ssh/my conf/x.conf'
+conf 'Include "/etc/ssh/my conf/*.conf"'
+check "a Match block in an included folder with a space in its name: refused" refused "inside a Match block"
+rm '/etc/ssh/my conf/x.conf'
+
+reset; add "$pub"
+printf 'command="/bin/false" %s\n' "$pub" >/etc/ssh/first_keys
+chmod 600 /etc/ssh/first_keys
+conf 'AuthorizedKeysFile /etc/ssh/first_keys .ssh/authorized_keys'
+check "control: the line read first decides, so the key runs nothing else" not bykey
+check "and such a key is not counted" refused "no key that can log in"
+
+reset; add "$pub"
+conf 'AuthorizedKeysCommand /bin/true\nAuthorizedKeysCommandUser root'
+check "a program that gives keys: refused, as it cannot be told what a key may do" refused "AuthorizedKeysCommand"
+rm /etc/ssh/first_keys
+
+reset; add "$pub"; $P password off tester >/dev/null
+echo 'NoSuchWord yes' >/etc/ssh/sshd_config.d/60-other.conf
+check "uninstall with a broken file says the password is still off" says "still off" $P uninstall
+check "and SSH still answers" bykey
+rm /etc/ssh/sshd_config.d/60-other.conf
+/etc/init.d/ssh reload >/dev/null; sleep 1
+check "once the file is mended, a reload lets the password in" password
 reset
 cp /root/keys.saved $keys
 

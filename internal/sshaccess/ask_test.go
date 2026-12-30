@@ -87,12 +87,17 @@ func TestAnIgnoredFileIsNoSecondWay(t *testing.T) {
 	wantError(t, f.Remove(k.Fingerprint, "admin"), "last key")
 }
 
-func TestARestrictedLineElsewhereIsNotCounted(t *testing.T) {
+// The line read first decides: without restrictions there, the key logs in,
+// whatever a later line says.
+func TestTheFirstLineDecides(t *testing.T) {
 	f := newFake(t)
-	line, _ := newKey(t, "a")
+	line, private := newKey(t, "a")
 	write(t, f.authorized(), line+"\n")
-	write(t, f.authorized()+"2", "restrict "+line+"\n")
-	wantError(t, f.PasswordOff("admin"), "no key that can log in")
+	write(t, f.authorized()+"2", `command="/bin/false" `+line+"\n")
+	must(t, f.PasswordOff("admin"))
+	if !logsIn(t, f, private) {
+		t.Fatal("no login")
+	}
 }
 
 func TestMatchBlocks(t *testing.T) {

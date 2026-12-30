@@ -37,10 +37,12 @@ on "docker run --rm -i --network none $limits $image sh -euc 'mkdir -m 700 /root
 		CGO_ENABLED=0 go build -o /usr/bin/plugins/mos-ssh-access .
 		sh test/e2e.sh'" <"$tmp/src.tar"
 
-# Each check broken on purpose; in a run of its own, as it takes the longest.
-on "docker run --rm -i --network none $limits $image sh -euc 'mkdir -m 700 /root/w /root/t; cd /root/w; tar x
-		export TMPDIR=/root/t HOME=/root
-		sh test/mutate.sh'" <"$tmp/src.tar"
+# Each check broken on purpose; in runs of their own, as it takes the longest.
+for part in 0 1; do
+	on "docker run --rm -i --network none $limits $image sh -euc 'mkdir -m 700 /root/w /root/t; cd /root/w; tar x
+			export TMPDIR=/root/t HOME=/root
+			PARTS=2 PART=$part sh test/mutate.sh'" <"$tmp/src.tar"
+done
 
 # The same login tests with the keys on a FAT file system, mounted as MOS mounts its stick.
 on "docker run --rm -i --network none --privileged $limits $image sh -euc 'mkdir -m 700 /root/w; cd /root/w; tar x
