@@ -24,7 +24,10 @@ printf '%s\n' "FROM $golang AS go" "FROM $trixie" 'COPY --from=go /usr/local/go 
 on "docker build -q $limits -t $image -" <"$tmp/Dockerfile" >/dev/null
 
 # Each archive is made first: in a pipe a failed tar would go unnoticed.
-tar -cf "$tmp/src.tar" go.mod main.go main_test.go internal functions settings.json maintainer.json plugins build.sh test.sh test
+# no settings.json in the repository: the defaults are in the program, and a file here could replace saved settings
+root=
+[ ! -f settings.json ] || root=settings.json
+tar -cf "$tmp/src.tar" go.mod release_test.go page/plugin.config.js page/vite.config.js $root main.go main_test.go internal functions maintainer.json plugins build.sh test.sh test
 on "docker run --rm -i --network none $limits $image sh -euc 'mkdir -m 700 /root/w /root/t; cd /root/w; tar x
 		export TMPDIR=/root/t HOME=/root
 		gofmt -d . >&2
@@ -32,7 +35,7 @@ on "docker run --rm -i --network none $limits $image sh -euc 'mkdir -m 700 /root
 		go vet ./...
 		GOARCH=arm64 go vet ./...
 		shellcheck -S warning functions build.sh test.sh test/*.sh
-		for f in settings.json maintainer.json plugins/*.json; do jq -e . \$f >/dev/null; done
+		for f in maintainer.json plugins/*.json; do jq -e . \$f >/dev/null; done
 		go test -race -p 2 -count=1 ./...
 		CGO_ENABLED=0 go build -o /usr/bin/plugins/mos-ssh-access .
 		sh test/e2e.sh'" <"$tmp/src.tar"
