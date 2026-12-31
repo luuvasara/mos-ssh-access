@@ -22,7 +22,7 @@ on() { # a command, here or on the build host
 }
 
 # Each archive is made first: in a pipe a failed tar would go unnoticed.
-tar -cf "$tmp/page-src.tar" page/package.json page/package-lock.json page/plugin.config.js page/vite.config.js page/index.html page/src
+tar -cf "$tmp/page-src.tar" page/package.json page/package-lock.json page/plugin.config.js page/vite.config.js page/index.html page/src --transform='s,^images/ssh-access\.png$,page/public/icon.png,' images/ssh-access.png
 on "docker run --rm -i $limits $node sh -euc 'mkdir /w; cd /w; tar x; cd page; npm ci --no-audit --no-fund >&2; npm run build >&2; tar c dist'" <"$tmp/page-src.tar" >"$tmp/page.tar"
 
 for arch in amd64 arm64; do
