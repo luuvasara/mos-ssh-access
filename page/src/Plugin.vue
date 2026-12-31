@@ -220,6 +220,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Text in a tinted box: the tint, border and icon carry the colour, the words are read like any other. */
+:deep(.v-alert--variant-tonal .v-alert__content) { color: rgb(var(--v-theme-on-surface)); }
 .key { padding: 8px 0; border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); }
 .hook { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.75rem; margin-top: 8px; }
 </style>

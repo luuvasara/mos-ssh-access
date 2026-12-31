@@ -1,5 +1,9 @@
 # Changelog
 
+## next
+
+- Words in tinted boxes are written in the text colour, so that they can be read in the light theme too (orange on light orange was 2.1:1). The tint and the icon keep the colour.
+
 ## 2026.1229.1
 
 - Lists, adds and removes the SSH keys of root, with a check of every pasted key.
