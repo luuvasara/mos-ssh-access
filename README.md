@@ -1,3 +1,5 @@
+<img src="images/ssh-access.png" alt="SSH Access icon" width="96" align="right">
+
 # SSH Access for MOS
 
 SSH keys for a [MOS](https://github.com/mos-nas/mos-releases) NAS server: add the public keys that may log in as root
