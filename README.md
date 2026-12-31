@@ -5,6 +5,20 @@
 SSH keys for a [MOS](https://github.com/mos-nas/mos-releases) NAS server: add the public keys that may log in as root
 (`authorized_keys`), and switch off SSH login with the password (`PasswordAuthentication no`) without locking yourself out.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-1-dark.png">
+  <img src="images/screenshot-1.png" alt="SSH Access page: whether password login is on, and the keys that may log in with their comment and fingerprint">
+</picture>
+
+*Add keys and switch password login off without locking yourself out.*
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-2-dark.png">
+  <img src="images/screenshot-2.png" alt="The server host key fingerprints to compare when connecting for the first time">
+</picture>
+
+*The host fingerprints are shown, so the first connection can be checked.*
+
 MOS itself switches the SSH server on and off. This plugin does not copy that switch and does not add accounts: only
 `root` logs in by SSH.
 
