@@ -10,7 +10,7 @@ SSH keys for a [MOS](https://github.com/mos-nas/mos-releases) NAS server: add th
   <img src="images/screenshot-1.png" alt="SSH Access page: whether password login is on, and the keys that may log in with their comment and fingerprint">
 </picture>
 
-*Add keys and switch password login off without locking yourself out.*
+*See which keys can log in, and switch password login off without locking yourself out.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-2-dark.png">
