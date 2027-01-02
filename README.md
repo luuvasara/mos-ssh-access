@@ -5,6 +5,10 @@
 SSH keys for a [MOS](https://github.com/mos-nas/mos-releases) NAS server: add the public keys that may log in as root
 (`authorized_keys`), and switch off SSH login with the password (`PasswordAuthentication no`) without locking yourself out.
 
+## Why this plugin
+
+MOS 0.6.4 allows root to sign in over SSH with the password, and no page adds a key: you put a file on the stick by hand. A key cannot be guessed the way a password can. But switching the password off by hand, with one mistake in the key, locks you out of your own server. This plugin was made so that the switch works only after the SSH server itself has said that a key gets in.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-1-dark.png">
   <img src="images/screenshot-1.png" alt="SSH Access page: whether password login is on, and the keys that may log in with their comment and fingerprint">
