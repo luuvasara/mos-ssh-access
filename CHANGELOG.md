@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2027.102.1
 
 - SSH switched off while login with the password is off: a start of the server or an update of the plugin no longer
   allows the password for the day SSH is switched on again, as long as the key files are as the SSH server last accepted
