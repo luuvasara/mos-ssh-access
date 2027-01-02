@@ -55,7 +55,12 @@ MOS itself switches the SSH server on and off. This plugin does not copy that sw
 - The plugin writes its own file, `/etc/ssh/sshd_config.d/00-mos-ssh-access.conf`, has `sshd` test the whole
   configuration, reloads and asks the new server. If anything fails, the old file comes back. The server is not told to
   reload a configuration it rejects, which would stop it from listening. Open sessions stay.
-- At every start it asks again. If no key gets in any more, or SSH is off, the password is left on and you are told.
+- At every start it asks again. If no key gets in any more, the password is left on and you are told.
+- With SSH switched off the server cannot be asked. The password then stays off for when SSH is switched on again, if
+  the key files are exactly as they were when the server last accepted a key from them and one without restrictions is
+  still there; the next start with SSH on asks again. Otherwise the password is left on and you are told. Changes made
+  to the SSH configuration while SSH was off (ex. `RequiredRSASize`) are only seen at that next start: until then the
+  plugin's page says so, and it can allow the password again.
 - The web terminal of MOS works without SSH.
 - Or delete `config/ssh/password-login-off` on the boot stick and restart.
 

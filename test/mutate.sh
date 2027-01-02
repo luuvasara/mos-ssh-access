@@ -43,6 +43,8 @@ mutate $M 's/(!os.SameFile(before, now) || !now.ModTime().Equal(before.ModTime()
 mutate $M 's/this = this || k.Options != ""$/this = this || false/' "a line for other addresses is no way in"
 mutate $M '/^func (m \*Manager) lastWayIn/,/^}/s/err := m.allowed(dir, persistent); err != nil {/err := m.allowed(dir, persistent); err != nil \&\& false {/' "a removal does not look for Match blocks"
 mutate $M 's/return errors.Join(errors.New(msg), m.apply(false), removeFile(m.seal()))/return errors.Join(m.apply(true))/' "password switched off at start without a key"
+mutate $M 's/!m.running() \&\& m.sealed() \&\& m.keepOff/!m.running() \&\& m.keepOff/' "SSH off keeps the password off for unknown key files"
+mutate $M 's/!m.running() \&\& m.sealed() \&\& m.keepOff() == nil/false/' "SSH off opens the password for later"
 mutate $M 's/case on \&\& state == "none":/case on:/' "the owner's boot.sh overwritten"
 mutate $M 's/if err != nil \&\& !errors.Is(err, fs.ErrNotExist) {$/if false {/' "an unread list of changes written over"
 mutate $M 's/return r, err$/return r, nil/' "an unread record of dates written over"

@@ -142,6 +142,7 @@ const passwordNote = computed(() => {
   const s = status.value;
   if (s.password_off && s.password_login === 'yes') return 'Chosen off, but the server allows the password now.';
   if (s.password_off && s.password_login === 'unknown') return 'Chosen off, but that cannot be said for everybody who connects. See the warning above.';
+  if (s.password_off && !s.ssh_enabled) return 'Off, also for when SSH is switched on again. The server cannot be asked now whether a key still gets in; it is asked at the next start with SSH on. Switch this on first if you are not sure of your key.';
   if (s.password_off) return 'Off: only the keys below log in. Passwords cannot be guessed over SSH. The web page and web terminal of MOS still use your password. A key file changed by hand (ex. with an editor) leaves the password on for a few seconds after the next restart.';
   if (s.cannot_turn_off) return `It cannot be switched off yet. ${s.cannot_turn_off}`;
   return 'On, as MOS comes: anyone who reaches the server can try passwords. Before it switches off, the running SSH server is asked whether it takes one of your keys. Still, log in with your key once first: your computer has to hold the private half.';

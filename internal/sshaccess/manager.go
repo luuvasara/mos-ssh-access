@@ -248,6 +248,8 @@ func (m *Manager) Add(text, by string, withOptions bool) (Key, error) {
 	if len(data) > maxFile {
 		return k, fmt.Errorf("The key was not added: %s would grow past 1 MiB, more than is read.", path)
 	}
+	// asked before the write: a line added at the end leaves the noted key as it was
+	sealed := m.sealed()
 	var unsure error
 	if err := writeFile(path, data); errors.Is(err, errUnconfirmed) {
 		unsure = fmt.Errorf("The key is in the file, but %w", err)
@@ -256,7 +258,13 @@ func (m *Manager) Add(text, by string, withOptions bool) (Key, error) {
 	}
 	m.logChange(by, "added the key "+k.Fingerprint+" ("+k.Type+")")
 	if off, err := m.choice(); err == nil && off {
-		m.reseal()
+		if sealed && !m.running() {
+			if err := m.writeSeal(); err != nil && m.Log != nil {
+				m.Log("after a restart the password is accepted until plugins have loaded: " + err.Error())
+			}
+		} else {
+			m.reseal()
+		}
 	}
 	rec, err := m.readRecords()
 	if err == nil {
@@ -389,6 +397,10 @@ func (m *Manager) lastWayIn(dir string, persistent bool, fingerprint string) (bo
 // reseal notes which key files the server accepts a key from, for the early hook;
 // without an accepted key the note goes, and the hook leaves the password on.
 func (m *Manager) reseal() {
+	// a stopped server cannot be asked: the note stays while the files are the noted ones
+	if !m.running() && m.sealed() {
+		return
+	}
 	err := func() error {
 		dir, _, err := m.keyDir(false)
 		if err != nil {
@@ -411,21 +423,39 @@ func (m *Manager) reseal() {
 }
 
 func (m *Manager) writeSeal() error {
-	dir, _, err := m.keyDir(false)
+	text, err := m.sealText()
 	if err != nil {
 		return err
+	}
+	return writeFile(m.seal(), text)
+}
+
+// sealed says whether the key files are those the note was made of.
+func (m *Manager) sealed() bool {
+	noted, err := readSmall(m.seal())
+	if err != nil || len(noted) == 0 {
+		return false
+	}
+	now, err := m.sealText()
+	return err == nil && bytes.Equal(noted, now)
+}
+
+func (m *Manager) sealText() ([]byte, error) {
+	dir, _, err := m.keyDir(false)
+	if err != nil {
+		return nil, err
 	}
 	var sums strings.Builder
 	for _, name := range keyFiles {
 		_, data, err := readKeys(filepath.Join(dir, name))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if data != nil {
 			fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), name)
 		}
 	}
-	return writeFile(m.seal(), []byte(sums.String()))
+	return []byte(sums.String()), nil
 }
 
 // Remove takes every line with this key out of root's key files.
@@ -845,6 +875,30 @@ func (m *Manager) off() error {
 	return m.apply(true, func(e map[string]string) error { return m.gettingIn(dir, e, true) })
 }
 
+// keepOff writes the choice into a server that is not running and cannot be
+// asked. Only for key files it accepted a key from before (sealed).
+func (m *Manager) keepOff() error {
+	dir, persistent, err := m.keyDir(false)
+	if err != nil {
+		return err
+	}
+	if err := m.allowed(dir, persistent); err != nil {
+		return err
+	}
+	e, err := m.effective()
+	if err != nil {
+		return err
+	}
+	keys, _, err := m.candidates(dir, e)
+	if err != nil {
+		return err
+	}
+	if len(keys) == 0 {
+		return errNoKey
+	}
+	return m.apply(true)
+}
+
 // PasswordOff turns login with the password off, if a key can log in.
 func (m *Manager) PasswordOff(by string) error {
 	if err := os.MkdirAll(m.Stick, 0o700); err != nil {
@@ -892,6 +946,11 @@ func (m *Manager) Start() error {
 		return errors.Join(m.setHook(false), removeFile(m.seal()), m.apply(false))
 	}
 	if why := m.off(); why != nil {
+		// A stopped server lets nobody in or out, so it is no reason to open the
+		// password for the day it is switched on; the next start asks it again.
+		if !m.running() && m.sealed() && m.keepOff() == nil {
+			return m.setHook(true)
+		}
 		msg := "Login with the password was left ON, so that you are not locked out. " + why.Error()
 		if m.Notify != nil {
 			m.Notify("SSH Access", msg)

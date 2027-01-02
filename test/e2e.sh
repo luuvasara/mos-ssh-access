@@ -219,6 +219,19 @@ check "SSH off: no key counts, and it says why" says "not running" $P password o
 /etc/init.d/ssh start >/dev/null
 check "and the password was left on" password
 
+# SSH switched off with the password off, a restart, SSH switched on later
+reset; add "$pub"; $P password off tester >/dev/null
+sleep 1
+/etc/init.d/ssh stop >/dev/null
+sleep 1
+rm -f /etc/ssh/sshd_config.d/00-mos-ssh-access.conf
+cp /boot/optional/scripts/boot.sh /tmp/boot.sh && sh /tmp/boot.sh
+$P start >/dev/null
+/etc/init.d/ssh start >/dev/null
+check "SSH off at a start, then on: the password does not log in" denied
+check "and the key does" bykey
+reset; add "$pub"
+
 # many keys the server refuses, then one it takes; many looks at the page
 reset; : >/root/revoked
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
